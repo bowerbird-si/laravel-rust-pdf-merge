@@ -13,6 +13,7 @@ authors = ["Bowerbird SI"]
 
 [workspace.dependencies]
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+laravel-rust = { version = "0.3", default-features = false }
 thiserror = "2"
 
 [workspace.lints.rust]
