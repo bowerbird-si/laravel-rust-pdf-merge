@@ -12,8 +12,9 @@ homepage = "https://oss.bowerbird.si/pdf-merge/"
 authors = ["Bowerbird SI"]
 
 [workspace.dependencies]
-# The framework, when a crate needs it (add `laravel-rust.workspace = true` to that crate):
-# laravel-rust = { version = "0.3", default-features = false }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+thiserror = "2"
+
 [workspace.lints.rust]
 unsafe_code = "forbid"
 missing_docs = "deny"

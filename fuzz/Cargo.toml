@@ -1,0 +1,33 @@
+[package]
+name = "laravel-rust-pdf-merge-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+laravel-rust-pdf-merge-core = { path = "../crates/laravel-rust-pdf-merge-core" }
+
+[[bin]]
+name = "parse_pdf"
+path = "fuzz_targets/parse_pdf.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "decode_filters"
+path = "fuzz_targets/decode_filters.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "parse_page_selection"
+path = "fuzz_targets/parse_page_selection.rs"
+test = false
+doc = false
+bench = false

@@ -1,0 +1,420 @@
+//! PDF value types and string/name escaping helpers.
+//!
+//! Ported from `setasign/fpdi` v2.6.12 (MIT License), `src/PdfParser/Type/*`.
+
+use crate::error::{PdfError, Result};
+
+/// A PDF object value (`PdfType` hierarchy in `setasign/fpdi`).
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub enum PdfValue {
+    /// PDF `null` object (`PdfNull`).
+    Null,
+    /// PDF boolean object (`PdfBoolean`).
+    Boolean(bool),
+    /// PDF integer numeric value (`PdfNumeric`).
+    Integer(i64),
+    /// PDF real numeric value (`PdfNumeric`).
+    Real(f64),
+    /// PDF name without the leading `/` (`PdfName`).
+    Name(String),
+    /// PDF literal string raw content between `(` and `)` (`PdfString`).
+    LiteralString(Vec<u8>),
+    /// PDF hexadecimal string raw content between `<` and `>` (`PdfHexString`).
+    HexString(String),
+    /// PDF array (`PdfArray`).
+    Array(Vec<PdfValue>),
+    /// PDF dictionary (`PdfDictionary`).
+    Dictionary(PdfDictionary),
+    /// PDF stream (`PdfStream`).
+    Stream(PdfStream),
+    /// PDF indirect object reference `N G R` (`PdfIndirectObjectReference`).
+    IndirectRef(PdfIndirectRef),
+    /// PDF indirect object definition `N G obj ... endobj` (`PdfIndirectObject`).
+    IndirectObject(Box<PdfIndirectObject>),
+    /// Bare PDF keyword/token (`PdfToken`).
+    Token(String),
+}
+
+impl PdfValue {
+    /// Returns this value as an `f64` if it is an integer or real (`PdfNumeric::ensure`).
+    pub fn as_f64(&self) -> Result<f64> {
+        match self {
+            Self::Integer(v) => Ok(*v as f64),
+            Self::Real(v) => Ok(*v),
+            _ => Err(PdfError::Type("numeric value expected".to_owned())),
+        }
+    }
+
+    /// Returns this value as an `i64` if it is an integer (or exact integer real).
+    pub fn as_i64(&self) -> Result<i64> {
+        match self {
+            Self::Integer(v) => Ok(*v),
+            Self::Real(v) if v.fract() == 0.0 && *v >= i64::MIN as f64 && *v <= i64::MAX as f64 => {
+                Ok(*v as i64)
+            }
+            _ => Err(PdfError::Type("integer value expected".to_owned())),
+        }
+    }
+
+    /// Returns this value as a `&PdfDictionary` (`PdfDictionary::ensure`).
+    pub fn as_dict(&self) -> Result<&PdfDictionary> {
+        match self {
+            Self::Dictionary(d) => Ok(d),
+            _ => Err(PdfError::Type("dictionary value expected".to_owned())),
+        }
+    }
+
+    /// Returns this value as a mutable `&mut PdfDictionary`.
+    pub fn as_dict_mut(&mut self) -> Result<&mut PdfDictionary> {
+        match self {
+            Self::Dictionary(d) => Ok(d),
+            _ => Err(PdfError::Type("dictionary value expected".to_owned())),
+        }
+    }
+
+    /// Returns this value as a `&[PdfValue]` if it is an array (`PdfArray::ensure`).
+    pub fn as_array(&self) -> Result<&[PdfValue]> {
+        match self {
+            Self::Array(a) => Ok(a),
+            _ => Err(PdfError::Type("array value expected".to_owned())),
+        }
+    }
+
+    /// Returns this value as a `&str` if it is a PDF name (`PdfName::ensure`).
+    pub fn as_name(&self) -> Result<&str> {
+        match self {
+            Self::Name(s) => Ok(s),
+            _ => Err(PdfError::Type("name value expected".to_owned())),
+        }
+    }
+
+    /// Returns this value as a `&PdfStream` (`PdfStream::ensure`).
+    pub fn as_stream(&self) -> Result<&PdfStream> {
+        match self {
+            Self::Stream(s) => Ok(s),
+            _ => Err(PdfError::Type("stream value expected".to_owned())),
+        }
+    }
+
+    /// Returns this value as a `PdfIndirectRef` (`PdfIndirectObjectReference::ensure`).
+    pub fn as_indirect_ref(&self) -> Result<PdfIndirectRef> {
+        match self {
+            Self::IndirectRef(r) => Ok(*r),
+            _ => Err(PdfError::Type("indirect object reference expected".to_owned())),
+        }
+    }
+
+    /// Returns true if this value is `PdfValue::Null`.
+    #[must_use]
+    pub const fn is_null(&self) -> bool {
+        matches!(self, Self::Null)
+    }
+}
+
+/// An ordered PDF dictionary mapping name keys (without leading `/`) to [`PdfValue`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PdfDictionary {
+    entries: Vec<(String, PdfValue)>,
+}
+
+impl PdfDictionary {
+    /// Creates an empty dictionary.
+    #[must_use]
+    pub fn new() -> Self {
+        Self { entries: Vec::new() }
+    }
+
+    /// Creates a dictionary from a vector of `(key, value)` pairs.
+    #[must_use]
+    pub fn from_entries(entries: Vec<(String, PdfValue)>) -> Self {
+        let mut dict = Self::new();
+        for (k, v) in entries {
+            dict.insert(k, v);
+        }
+        dict
+    }
+
+    /// Looks up a key, returning `None` if absent (`PdfDictionary::get` in PHP).
+    #[must_use]
+    pub fn get(&self, key: &str) -> Option<&PdfValue> {
+        self.entries.iter().rev().find(|(k, _)| k == key).map(|(_, v)| v)
+    }
+
+    /// Returns true if the key is present.
+    #[must_use]
+    pub fn contains_key(&self, key: &str) -> bool {
+        self.entries.iter().any(|(k, _)| k == key)
+    }
+
+    /// Inserts or replaces an entry, preserving order for existing keys.
+    pub fn insert(&mut self, key: impl Into<String>, value: PdfValue) {
+        let key = key.into();
+        if let Some((_, existing)) = self.entries.iter_mut().find(|(k, _)| *k == key) {
+            *existing = value;
+        } else {
+            self.entries.push((key, value));
+        }
+    }
+
+    /// Removes a key if present and returns its value.
+    pub fn remove(&mut self, key: &str) -> Option<PdfValue> {
+        if let Some(pos) = self.entries.iter().position(|(k, _)| k == key) {
+            Some(self.entries.remove(pos).1)
+        } else {
+            None
+        }
+    }
+
+    /// Iterates over `(key, value)` pairs in insertion order.
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &PdfValue)> {
+        self.entries.iter().map(|(k, v)| (k.as_str(), v))
+    }
+
+    /// Mutably iterates over `(key, value)` pairs in insertion order.
+    pub fn iter_mut(&mut self) -> impl Iterator<Item = (&str, &mut PdfValue)> {
+        self.entries.iter_mut().map(|(k, v)| (k.as_str(), v))
+    }
+
+    /// Number of entries in the dictionary.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Returns true if the dictionary has no entries.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
+
+/// An indirect object reference `object_number generation R` (`PdfIndirectObjectReference`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct PdfIndirectRef {
+    /// Indirect object number.
+    pub object_number: u32,
+    /// Indirect object generation number.
+    pub generation: u16,
+}
+
+impl PdfIndirectRef {
+    /// Creates a new indirect object reference.
+    #[must_use]
+    pub const fn new(object_number: u32, generation: u16) -> Self {
+        Self {
+            object_number,
+            generation,
+        }
+    }
+}
+
+/// An indirect object definition `N G obj <value> endobj` (`PdfIndirectObject`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PdfIndirectObject {
+    /// Indirect object number.
+    pub object_number: u32,
+    /// Indirect object generation number.
+    pub generation: u16,
+    /// Contained PDF value.
+    pub value: PdfValue,
+}
+
+impl PdfIndirectObject {
+    /// Creates a new indirect object.
+    #[must_use]
+    pub fn new(object_number: u32, generation: u16, value: PdfValue) -> Self {
+        Self {
+            object_number,
+            generation,
+            value,
+        }
+    }
+}
+
+/// A PDF stream consisting of a stream dictionary and raw (possibly filtered) bytes (`PdfStream`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PdfStream {
+    /// Stream dictionary containing `/Length`, optional `/Filter`, `/DecodeParms`, etc.
+    pub dict: PdfDictionary,
+    /// Raw stream bytes as stored between `stream` and `endstream`.
+    pub data: Vec<u8>,
+}
+
+impl PdfStream {
+    /// Creates a new PDF stream from a dictionary and raw bytes.
+    #[must_use]
+    pub fn new(dict: PdfDictionary, data: Vec<u8>) -> Self {
+        Self { dict, data }
+    }
+
+    /// Returns the raw (encoded) stream bytes (`PdfStream::getStream`).
+    #[must_use]
+    pub fn raw_bytes(&self) -> &[u8] {
+        &self.data
+    }
+
+    /// Returns the list of filter names declared on this stream (`PdfStream::getFilters`).
+    #[must_use]
+    pub fn filters(&self) -> Vec<String> {
+        match self.dict.get("Filter") {
+            None | Some(PdfValue::Null) => Vec::new(),
+            Some(PdfValue::Name(n)) => vec![n.clone()],
+            Some(PdfValue::Array(items)) => items
+                .iter()
+                .filter_map(|v| match v {
+                    PdfValue::Name(n) => Some(n.clone()),
+                    _ => None,
+                })
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+}
+
+/// Escapes special bytes in a PDF literal string (`PdfString::escape` in PHP).
+#[must_use]
+pub fn escape_pdf_string(input: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(input.len());
+    for &b in input {
+        match b {
+            b'\\' => out.extend_from_slice(b"\\\\"),
+            b')' => out.extend_from_slice(b"\\)"),
+            b'(' => out.extend_from_slice(b"\\("),
+            b'\r' => out.extend_from_slice(b"\\r"),
+            b'\n' => out.extend_from_slice(b"\\n"),
+            b'\t' => out.extend_from_slice(b"\\t"),
+            0x08 => out.extend_from_slice(b"\\b"),
+            0x0C => out.extend_from_slice(b"\\f"),
+            _ => out.push(b),
+        }
+    }
+    out
+}
+
+/// Unescapes escape sequences and octal codes in a PDF literal string (`PdfString::unescape` in PHP).
+#[must_use]
+pub fn unescape_pdf_string(input: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(input.len());
+    let mut i = 0;
+    let n = input.len();
+
+    while i < n {
+        if input[i] != b'\\' {
+            out.push(input[i]);
+            i += 1;
+            continue;
+        }
+        if i + 1 >= n {
+            break;
+        }
+        i += 1;
+        match input[i] {
+            b')' | b'(' | b'\\' => {
+                out.push(input[i]);
+                i += 1;
+            }
+            b'f' => {
+                out.push(0x0C);
+                i += 1;
+            }
+            b'b' => {
+                out.push(0x08);
+                i += 1;
+            }
+            b't' => {
+                out.push(0x09);
+                i += 1;
+            }
+            b'r' => {
+                out.push(0x0D);
+                i += 1;
+            }
+            b'n' => {
+                out.push(0x0A);
+                i += 1;
+            }
+            b'\r' => {
+                i += 1;
+                if i < n && input[i] == b'\n' {
+                    i += 1;
+                }
+            }
+            b'\n' => {
+                i += 1;
+            }
+            b'0'..=b'9' => {
+                let mut val: u32 = u32::from(input[i] - b'0');
+                i += 1;
+                for _ in 0..2 {
+                    if i < n && input[i].is_ascii_digit() {
+                        val = val * 8 + u32::from(input[i] - b'0');
+                        i += 1;
+                    } else {
+                        break;
+                    }
+                }
+                out.push((val & 0xFF) as u8);
+            }
+            other => {
+                out.push(other);
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
+/// Escapes special bytes in a PDF name using `#xx` hex escapes (`PdfName::escape` in PHP).
+#[must_use]
+pub fn escape_pdf_name(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for b in value.bytes() {
+        if b <= 0x21
+            || b >= 0x7E
+            || matches!(
+                b,
+                b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'{' | b'}' | b'/' | b'%' | b'#'
+            )
+        {
+            out.push('#');
+            out.push_str(&format!("{b:02x}"));
+        } else {
+            out.push(b as char);
+        }
+    }
+    out
+}
+
+/// Unescapes `#XX` hex sequences in a PDF name (`PdfName::unescape` in PHP).
+#[must_use]
+pub fn unescape_pdf_name(value: &str) -> String {
+    if !value.contains('#') {
+        return value.to_owned();
+    }
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'#'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (hex_nibble(bytes[i + 1]), hex_nibble(bytes[i + 2]))
+        {
+            out.push((hi << 4) | lo);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+pub(crate) fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
