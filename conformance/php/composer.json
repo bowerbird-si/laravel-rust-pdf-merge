@@ -1,0 +1,13 @@
+{
+    "name": "bowerbird-si/laravel-rust-pdf-merge-conformance",
+    "description": "The PHP oracle for laravel-rust-pdf-merge's conformance fixtures.",
+    "type": "project",
+    "license": "MIT",
+    "require": {
+        "php": "^8.4",
+        "setasign/fpdi": "v2.6.12"
+    },
+    "config": {
+        "sort-packages": true
+    }
+}
