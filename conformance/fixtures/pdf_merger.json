@@ -1,0 +1,839 @@
+{
+    "provenance": {
+        "generator": "conformance/php/generate.php",
+        "php": "8.5",
+        "packages": {
+            "setasign/fpdi": "v2.6.12",
+            "setasign/fpdf": "1.9.0",
+            "webklex/laravel-pdfmerger": "1.3.2"
+        }
+    },
+    "group": "pdf_merger",
+    "count": 9,
+    "cases": [
+        {
+            "id": "merger-two-files-all-auto-orientation",
+            "mode": "merge",
+            "ok": true,
+            "output": {
+                "pdf_version": "1.4",
+                "page_count": 4,
+                "info": [],
+                "pages": [
+                    {
+                        "media_box": [
+                            0,
+                            0,
+                            595.28,
+                            841.89
+                        ],
+                        "rotation": 0,
+                        "content_stream": "2 J\n0.57 w\nq 0 J 1 w 0 j 0 G 0 g 1.0000 0 0 1.0000 0.0000 0.0000 cm /TPL0 Do Q\n",
+                        "xobjects": {
+                            "TPL0": {
+                                "subtype": "Form",
+                                "form_type": 1,
+                                "bbox": [
+                                    0,
+                                    0,
+                                    595.28,
+                                    841.89
+                                ],
+                                "matrix": null,
+                                "has_transparency_group": true,
+                                "resource_keys": [
+                                    "Font"
+                                ],
+                                "content_stream": "BT /F1 12 Tf 72 760 Td (Synthetic Basic Page One) Tj ET"
+                            },
+                            "TPL1": {
+                                "subtype": "Form",
+                                "form_type": 1,
+                                "bbox": [
+                                    20,
+                                    30,
+                                    592,
+                                    762
+                                ],
+                                "matrix": [
+                                    1,
+                                    0,
+                                    0,
+                                    1,
+                                    -20,
+                                    -30
+                                ],
+                                "has_transparency_group": true,
+                                "resource_keys": [
+                                    "Font"
+                                ],
+                                "content_stream": "BT /F1 14 Tf 50 700 Td (Page One Boxes) Tj ET"
+                            },
+                            "TPL2": {
+                                "subtype": "Form",
+                                "form_type": 1,
+                                "bbox": [
+                                    10,
+                                    20,
+                                    600,
+                                    420
+                                ],
+                                "matrix": [
+                                    1,
+                                    0,
+                                    0,
+                                    1,
+                                    -10,
+                                    -20
+                                ],
+                                "has_transparency_group": true,
+                                "resource_keys": [
+                                    "Font"
+                                ],
+                                "content_stream": "q 0.9 g 20 30 100 50 re f Q\nBT /F1 12 Tf 40 200 Td (Page Two Array Contents) Tj ET"
+                            },
+                            "TPL3": {
+                                "subtype": "Form",
+                                "form_type": 1,
+                                "bbox": [
+                                    0,
+                                    0,
+                                    595.28,
+                                    841.89
+                                ],
+                                "matrix": [
+                                    0,
+                                    -1,
+                                    1,
+                                    0,
+                                    0,
+                                    595.28
+                                ],
+                                "has_transparency_group": true,
+                                "resource_keys": [
+                                    "Font"
+                                ],
+                                "content_stream": "BT /F1 12 Tf 36 500 Td (Page Three Inherited) Tj ET"
+                            }
+                        },
+                        "links": []
+                    },
+                    {
+                        "media_box": [
+                            0,
+                            0,
+                            572,
+                            732
+                        ],
+                        "rotation": 0,
+                        "content_stream": "2 J\n0.57 w\nq 0 J 1 w 0 j 0 G 0 g 1.0000 0 0 1.0000 0.0000 0.0000 cm /TPL1 Do Q\n",
+                        "xobjects": {
+                            "TPL0": {
+                                "subtype": "Form",
+                                "form_type": 1,
+                                "bbox": [
+                                    0,
+                                    0,
+                                    595.28,
+                                    841.89
+                                ],
+                                "matrix": null,
+                                "has_transparency_group": true,
+                                "resource_keys": [
+                                    "Font"
+                                ],
+                                "content_stream": "BT /F1 12 Tf 72 760 Td (Synthetic Basic Page One) Tj ET"
+                            },
+                            "TPL1": {
+                                "subtype": "Form",
+                                "form_type": 1,
+                                "bbox": [
+                                    20,
+                                    30,
+                                    592,
+                                    762
+                                ],
+                                "matrix": [
+                                    1,
+                                    0,
+                                    0,
+                                    1,
+                                    -20,
+                                    -30
+                                ],
+                                "has_transparency_group": true,
+                                "resource_keys": [
+                                    "Font"
+                                ],
+                                "content_stream": "BT /F1 14 Tf 50 700 Td (Page One Boxes) Tj ET"
+                            },
+                            "TPL2": {
+                                "subtype": "Form",
+                                "form_type": 1,
+                                "bbox": [
+                                    10,
+                                    20,
+                                    600,
+                                    420
+                                ],
+                                "matrix": [
+                                    1,
+                                    0,
+                                    0,
+                                    1,
+                                    -10,
+                                    -20
+                                ],
+                                "has_transparency_group": true,
+                                "resource_keys": [
+                                    "Font"
+                                ],
+                                "content_stream": "q 0.9 g 20 30 100 50 re f Q\nBT /F1 12 Tf 40 200 Td (Page Two Array Contents) Tj ET"
+                            },
+                            "TPL3": {
+                                "subtype": "Form",
+                                "form_type": 1,
+                                "bbox": [
+                                    0,
+                                    0,
+                                    595.28,
+                                    841.89
+                                ],
+                                "matrix": [
+                                    0,
+                                    -1,
+                                    1,
+                                    0,
+                                    0,
+                                    595.28
+                                ],
+                                "has_transparency_group": true,
+                                "resource_keys": [
+                                    "Font"
+                                ],
+                                "content_stream": "BT /F1 12 Tf 36 500 Td (Page Three Inherited) Tj ET"
+                            }
+                        },
+                        "links": []
+                    },
+                    {
+                        "media_box": [
+                            0,
+                            0,
+                            590,
+                            400
+                        ],
+                        "rotation": 0,
+                        "content_stream": "2 J\n0.57 w\nq 0 J 1 w 0 j 0 G 0 g 1.0000 0 0 1.0000 0.0000 0.0000 cm /TPL2 Do Q\n",
+                        "xobjects": {
+                            "TPL0": {
+                                "subtype": "Form",
+                                "form_type": 1,
+                                "bbox": [
+                                    0,
+                                    0,
+                                    595.28,
+                                    841.89
+                                ],
+                                "matrix": null,
+                                "has_transparency_group": true,
+                                "resource_keys": [
+                                    "Font"
+                                ],
+                                "content_stream": "BT /F1 12 Tf 72 760 Td (Synthetic Basic Page One) Tj ET"
+                            },
+                            "TPL1": {
+                                "subtype": "Form",
+                                "form_type": 1,
+                                "bbox": [
+                                    20,
+                                    30,
+                                    592,
+                                    762
+                                ],
+                                "matrix": [
+                                    1,
+                                    0,
+                                    0,
+                                    1,
+                                    -20,
+                                    -30
+                                ],
+                                "has_transparency_group": true,
+                                "resource_keys": [
+                                    "Font"
+                                ],
+                                "content_stream": "BT /F1 14 Tf 50 700 Td (Page One Boxes) Tj ET"
+                            },
+                            "TPL2": {
+                                "subtype": "Form",
+                                "form_type": 1,
+                                "bbox": [
+                                    10,
+                                    20,
+                                    600,
+                                    420
+                                ],
+                                "matrix": [
+                                    1,
+                                    0,
+                                    0,
+                                    1,
+                                    -10,
+                                    -20
+                                ],
+                                "has_transparency_group": true,
+                                "resource_keys": [
+                                    "Font"
+                                ],
+                                "content_stream": "q 0.9 g 20 30 100 50 re f Q\nBT /F1 12 Tf 40 200 Td (Page Two Array Contents) Tj ET"
+                            },
+                            "TPL3": {
+                                "subtype": "Form",
+                                "form_type": 1,
+                                "bbox": [
+                                    0,
+                                    0,
+                                    595.28,
+                                    841.89
+                                ],
+                                "matrix": [
+                                    0,
+                                    -1,
+                                    1,
+                                    0,
+                                    0,
+                                    595.28
+                                ],
+                                "has_transparency_group": true,
+                                "resource_keys": [
+                                    "Font"
+                                ],
+                                "content_stream": "BT /F1 12 Tf 36 500 Td (Page Three Inherited) Tj ET"
+                            }
+                        },
+                        "links": []
+                    },
+                    {
+                        "media_box": [
+                            0,
+                            0,
+                            841.89,
+                            595.28
+                        ],
+                        "rotation": 0,
+                        "content_stream": "2 J\n0.57 w\nq 0 J 1 w 0 j 0 G 0 g 1.0000 0 0 1.0000 0.0000 0.0000 cm /TPL3 Do Q\n",
+                        "xobjects": {
+                            "TPL0": {
+                                "subtype": "Form",
+                                "form_type": 1,
+                                "bbox": [
+                                    0,
+                                    0,
+                                    595.28,
+                                    841.89
+                                ],
+                                "matrix": null,
+                                "has_transparency_group": true,
+                                "resource_keys": [
+                                    "Font"
+                                ],
+                                "content_stream": "BT /F1 12 Tf 72 760 Td (Synthetic Basic Page One) Tj ET"
+                            },
+                            "TPL1": {
+                                "subtype": "Form",
+                                "form_type": 1,
+                                "bbox": [
+                                    20,
+                                    30,
+                                    592,
+                                    762
+                                ],
+                                "matrix": [
+                                    1,
+                                    0,
+                                    0,
+                                    1,
+                                    -20,
+                                    -30
+                                ],
+                                "has_transparency_group": true,
+                                "resource_keys": [
+                                    "Font"
+                                ],
+                                "content_stream": "BT /F1 14 Tf 50 700 Td (Page One Boxes) Tj ET"
+                            },
+                            "TPL2": {
+                                "subtype": "Form",
+                                "form_type": 1,
+                                "bbox": [
+                                    10,
+                                    20,
+                                    600,
+                                    420
+                                ],
+                                "matrix": [
+                                    1,
+                                    0,
+                                    0,
+                                    1,
+                                    -10,
+                                    -20
+                                ],
+                                "has_transparency_group": true,
+                                "resource_keys": [
+                                    "Font"
+                                ],
+                                "content_stream": "q 0.9 g 20 30 100 50 re f Q\nBT /F1 12 Tf 40 200 Td (Page Two Array Contents) Tj ET"
+                            },
+                            "TPL3": {
+                                "subtype": "Form",
+                                "form_type": 1,
+                                "bbox": [
+                                    0,
+                                    0,
+                                    595.28,
+                                    841.89
+                                ],
+                                "matrix": [
+                                    0,
+                                    -1,
+                                    1,
+                                    0,
+                                    0,
+                                    595.28
+                                ],
+                                "has_transparency_group": true,
+                                "resource_keys": [
+                                    "Font"
+                                ],
+                                "content_stream": "BT /F1 12 Tf 36 500 Td (Page Three Inherited) Tj ET"
+                            }
+                        },
+                        "links": []
+                    }
+                ]
+            }
+        },
+        {
+            "id": "merger-selected-pages-reordered",
+            "mode": "merge",
+            "ok": true,
+            "output": {
+                "pdf_version": "1.4",
+                "page_count": 3,
+                "info": [],
+                "pages": [
+                    {
+                        "media_box": [
+                            0,
+                            0,
+                            841.89,
+                            595.28
+                        ],
+                        "rotation": 0,
+                        "content_stream": "2 J\n0.57 w\nq 0 J 1 w 0 j 0 G 0 g 1.0000 0 0 1.0000 0.0000 0.0000 cm /TPL0 Do Q\n",
+                        "xobjects": {
+                            "TPL0": {
+                                "subtype": "Form",
+                                "form_type": 1,
+                                "bbox": [
+                                    0,
+                                    0,
+                                    595.28,
+                                    841.89
+                                ],
+                                "matrix": [
+                                    0,
+                                    -1,
+                                    1,
+                                    0,
+                                    0,
+                                    595.28
+                                ],
+                                "has_transparency_group": true,
+                                "resource_keys": [
+                                    "Font"
+                                ],
+                                "content_stream": "BT /F1 12 Tf 36 500 Td (Page Three Inherited) Tj ET"
+                            },
+                            "TPL1": {
+                                "subtype": "Form",
+                                "form_type": 1,
+                                "bbox": [
+                                    20,
+                                    30,
+                                    592,
+                                    762
+                                ],
+                                "matrix": [
+                                    1,
+                                    0,
+                                    0,
+                                    1,
+                                    -20,
+                                    -30
+                                ],
+                                "has_transparency_group": true,
+                                "resource_keys": [
+                                    "Font"
+                                ],
+                                "content_stream": "BT /F1 14 Tf 50 700 Td (Page One Boxes) Tj ET"
+                            },
+                            "TPL2": {
+                                "subtype": "Form",
+                                "form_type": 1,
+                                "bbox": [
+                                    0,
+                                    0,
+                                    595.28,
+                                    841.89
+                                ],
+                                "matrix": null,
+                                "has_transparency_group": true,
+                                "resource_keys": [
+                                    "Font"
+                                ],
+                                "content_stream": "BT /F1 12 Tf 72 760 Td (Synthetic Basic Page One) Tj ET"
+                            }
+                        },
+                        "links": []
+                    },
+                    {
+                        "media_box": [
+                            0,
+                            0,
+                            572,
+                            732
+                        ],
+                        "rotation": 0,
+                        "content_stream": "2 J\n0.57 w\nq 0 J 1 w 0 j 0 G 0 g 1.0000 0 0 1.0000 0.0000 0.0000 cm /TPL1 Do Q\n",
+                        "xobjects": {
+                            "TPL0": {
+                                "subtype": "Form",
+                                "form_type": 1,
+                                "bbox": [
+                                    0,
+                                    0,
+                                    595.28,
+                                    841.89
+                                ],
+                                "matrix": [
+                                    0,
+                                    -1,
+                                    1,
+                                    0,
+                                    0,
+                                    595.28
+                                ],
+                                "has_transparency_group": true,
+                                "resource_keys": [
+                                    "Font"
+                                ],
+                                "content_stream": "BT /F1 12 Tf 36 500 Td (Page Three Inherited) Tj ET"
+                            },
+                            "TPL1": {
+                                "subtype": "Form",
+                                "form_type": 1,
+                                "bbox": [
+                                    20,
+                                    30,
+                                    592,
+                                    762
+                                ],
+                                "matrix": [
+                                    1,
+                                    0,
+                                    0,
+                                    1,
+                                    -20,
+                                    -30
+                                ],
+                                "has_transparency_group": true,
+                                "resource_keys": [
+                                    "Font"
+                                ],
+                                "content_stream": "BT /F1 14 Tf 50 700 Td (Page One Boxes) Tj ET"
+                            },
+                            "TPL2": {
+                                "subtype": "Form",
+                                "form_type": 1,
+                                "bbox": [
+                                    0,
+                                    0,
+                                    595.28,
+                                    841.89
+                                ],
+                                "matrix": null,
+                                "has_transparency_group": true,
+                                "resource_keys": [
+                                    "Font"
+                                ],
+                                "content_stream": "BT /F1 12 Tf 72 760 Td (Synthetic Basic Page One) Tj ET"
+                            }
+                        },
+                        "links": []
+                    },
+                    {
+                        "media_box": [
+                            0,
+                            0,
+                            841.89,
+                            595.28
+                        ],
+                        "rotation": 0,
+                        "content_stream": "2 J\n0.57 w\nq 0 J 1 w 0 j 0 G 0 g 1.0000 0 0 1.0000 0.0000 -246.6100 cm /TPL2 Do Q\n",
+                        "xobjects": {
+                            "TPL0": {
+                                "subtype": "Form",
+                                "form_type": 1,
+                                "bbox": [
+                                    0,
+                                    0,
+                                    595.28,
+                                    841.89
+                                ],
+                                "matrix": [
+                                    0,
+                                    -1,
+                                    1,
+                                    0,
+                                    0,
+                                    595.28
+                                ],
+                                "has_transparency_group": true,
+                                "resource_keys": [
+                                    "Font"
+                                ],
+                                "content_stream": "BT /F1 12 Tf 36 500 Td (Page Three Inherited) Tj ET"
+                            },
+                            "TPL1": {
+                                "subtype": "Form",
+                                "form_type": 1,
+                                "bbox": [
+                                    20,
+                                    30,
+                                    592,
+                                    762
+                                ],
+                                "matrix": [
+                                    1,
+                                    0,
+                                    0,
+                                    1,
+                                    -20,
+                                    -30
+                                ],
+                                "has_transparency_group": true,
+                                "resource_keys": [
+                                    "Font"
+                                ],
+                                "content_stream": "BT /F1 14 Tf 50 700 Td (Page One Boxes) Tj ET"
+                            },
+                            "TPL2": {
+                                "subtype": "Form",
+                                "form_type": 1,
+                                "bbox": [
+                                    0,
+                                    0,
+                                    595.28,
+                                    841.89
+                                ],
+                                "matrix": null,
+                                "has_transparency_group": true,
+                                "resource_keys": [
+                                    "Font"
+                                ],
+                                "content_stream": "BT /F1 12 Tf 72 760 Td (Synthetic Basic Page One) Tj ET"
+                            }
+                        },
+                        "links": []
+                    }
+                ]
+            }
+        },
+        {
+            "id": "merger-global-orientation-override",
+            "mode": "merge",
+            "ok": true,
+            "output": {
+                "pdf_version": "1.4",
+                "page_count": 2,
+                "info": [],
+                "pages": [
+                    {
+                        "media_box": [
+                            0,
+                            0,
+                            841.89,
+                            595.28
+                        ],
+                        "rotation": 0,
+                        "content_stream": "2 J\n0.57 w\nq 0 J 1 w 0 j 0 G 0 g 1.0000 0 0 1.0000 0.0000 -246.6100 cm /TPL0 Do Q\n",
+                        "xobjects": {
+                            "TPL0": {
+                                "subtype": "Form",
+                                "form_type": 1,
+                                "bbox": [
+                                    0,
+                                    0,
+                                    595.28,
+                                    841.89
+                                ],
+                                "matrix": null,
+                                "has_transparency_group": true,
+                                "resource_keys": [
+                                    "Font"
+                                ],
+                                "content_stream": "BT /F1 12 Tf 72 760 Td (Synthetic Basic Page One) Tj ET"
+                            },
+                            "TPL1": {
+                                "subtype": "Form",
+                                "form_type": 1,
+                                "bbox": [
+                                    0,
+                                    0,
+                                    595.28,
+                                    841.89
+                                ],
+                                "matrix": null,
+                                "has_transparency_group": true,
+                                "resource_keys": [
+                                    "Font"
+                                ],
+                                "content_stream": "q 0.8 0.2 0.2 RG 2 w 40 40 515.28 761.89 re S BT /F1 18 Tf 200 790 Td (SYNTHETIC STAMP) Tj ET Q"
+                            }
+                        },
+                        "links": []
+                    },
+                    {
+                        "media_box": [
+                            0,
+                            0,
+                            595.28,
+                            841.89
+                        ],
+                        "rotation": 0,
+                        "content_stream": "2 J\n0.57 w\nq 0 J 1 w 0 j 0 G 0 g 1.0000 0 0 1.0000 0.0000 0.0000 cm /TPL1 Do Q\n",
+                        "xobjects": {
+                            "TPL0": {
+                                "subtype": "Form",
+                                "form_type": 1,
+                                "bbox": [
+                                    0,
+                                    0,
+                                    595.28,
+                                    841.89
+                                ],
+                                "matrix": null,
+                                "has_transparency_group": true,
+                                "resource_keys": [
+                                    "Font"
+                                ],
+                                "content_stream": "BT /F1 12 Tf 72 760 Td (Synthetic Basic Page One) Tj ET"
+                            },
+                            "TPL1": {
+                                "subtype": "Form",
+                                "form_type": 1,
+                                "bbox": [
+                                    0,
+                                    0,
+                                    595.28,
+                                    841.89
+                                ],
+                                "matrix": null,
+                                "has_transparency_group": true,
+                                "resource_keys": [
+                                    "Font"
+                                ],
+                                "content_stream": "q 0.8 0.2 0.2 RG 2 w 40 40 515.28 761.89 re S BT /F1 18 Tf 200 790 Td (SYNTHETIC STAMP) Tj ET Q"
+                            }
+                        },
+                        "links": []
+                    }
+                ]
+            }
+        },
+        {
+            "id": "merger-duplex-odd-adds-blank-page",
+            "mode": "duplex_merge",
+            "ok": false,
+            "error_class": "Error",
+            "error_code": 0,
+            "error_message": "Cannot access protected property setasign\\Fpdi\\Fpdi::$page"
+        },
+        {
+            "id": "merger-init-resets-queue",
+            "mode": "merge_after_init",
+            "ok": true,
+            "output": {
+                "pdf_version": "1.4",
+                "page_count": 1,
+                "info": [],
+                "pages": [
+                    {
+                        "media_box": [
+                            0,
+                            0,
+                            595.28,
+                            841.89
+                        ],
+                        "rotation": 0,
+                        "content_stream": "2 J\n0.57 w\nq 0 J 1 w 0 j 0 G 0 g 1.0000 0 0 1.0000 0.0000 0.0000 cm /TPL0 Do Q\n",
+                        "xobjects": {
+                            "TPL0": {
+                                "subtype": "Form",
+                                "form_type": 1,
+                                "bbox": [
+                                    0,
+                                    0,
+                                    595.28,
+                                    841.89
+                                ],
+                                "matrix": null,
+                                "has_transparency_group": true,
+                                "resource_keys": [
+                                    "Font"
+                                ],
+                                "content_stream": "BT /F1 12 Tf 72 760 Td (Synthetic Basic Page One) Tj ET"
+                            }
+                        },
+                        "links": []
+                    }
+                ]
+            }
+        },
+        {
+            "id": "merger-empty-error",
+            "mode": "merge",
+            "ok": false,
+            "error_class": "Exception",
+            "error_code": 0,
+            "error_message": "No PDFs to merge."
+        },
+        {
+            "id": "merger-invalid-pages-error",
+            "mode": "merge",
+            "ok": false,
+            "error_class": "Exception",
+            "error_code": 0,
+            "error_message": "../fixtures/pdfs/basic_single.pdf's pages could not be validated"
+        },
+        {
+            "id": "merger-out-of-range-page-error",
+            "mode": "merge",
+            "ok": false,
+            "error_class": "InvalidArgumentException",
+            "error_code": 0,
+            "error_message": "Page number \"99\" out of available page range (1 - 1)"
+        },
+        {
+            "id": "merger-missing-file-error",
+            "mode": "merge",
+            "ok": false,
+            "error_class": "Exception",
+            "error_code": 0,
+            "error_message": "Could not locate PDF on '../fixtures/pdfs/does_not_exist.pdf'"
+        }
+    ]
+}

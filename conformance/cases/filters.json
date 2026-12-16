@@ -1,0 +1,87 @@
+{
+  "group": "filters",
+  "cases": [
+    {
+      "id": "flate-basic-zlib",
+      "filter": "FlateDecode",
+      "input_hex": "789cf348cdc9c95728cf2fca49010018ab043d"
+    },
+    {
+      "id": "flate-empty",
+      "filter": "FlateDecode",
+      "input_hex": ""
+    },
+    {
+      "id": "flate-corrupt",
+      "filter": "FlateDecode",
+      "input_hex": "deadbeef01020304"
+    },
+    {
+      "id": "asciihex-basic",
+      "filter": "ASCIIHexDecode",
+      "input_utf8": "48656C6C6F20504446>"
+    },
+    {
+      "id": "asciihex-whitespace-and-odd",
+      "filter": "ASCIIHexDecode",
+      "input_utf8": "48 65\n6c\t6c 6F 5>"
+    },
+    {
+      "id": "asciihex-encode-eod",
+      "filter": "ASCIIHexEncode",
+      "input_utf8": "Hello PDF",
+      "leave_eod": false
+    },
+    {
+      "id": "asciihex-encode-no-eod",
+      "filter": "ASCIIHexEncode",
+      "input_utf8": "Hello PDF",
+      "leave_eod": true
+    },
+    {
+      "id": "ascii85-basic",
+      "filter": "ASCII85Decode",
+      "input_utf8": "<~87cURD]j7BEbo80~>"
+    },
+    {
+      "id": "ascii85-zero-tuple-and-whitespace",
+      "filter": "ASCII85Decode",
+      "input_utf8": "<~ z \n 87cUR ~>"
+    },
+    {
+      "id": "ascii85-partial-2",
+      "filter": "ASCII85Decode",
+      "input_utf8": "5l~>"
+    },
+    {
+      "id": "ascii85-partial-3",
+      "filter": "ASCII85Decode",
+      "input_utf8": "5sb~>"
+    },
+    {
+      "id": "ascii85-partial-4",
+      "filter": "ASCII85Decode",
+      "input_utf8": "5sdq~>"
+    },
+    {
+      "id": "ascii85-illegal-char",
+      "filter": "ASCII85Decode",
+      "input_utf8": "87cURv~>"
+    },
+    {
+      "id": "ascii85-illegal-length",
+      "filter": "ASCII85Decode",
+      "input_utf8": "8~>"
+    },
+    {
+      "id": "lzw-basic",
+      "filter": "LZWDecode",
+      "input_synthetic_lzw": "Synthetic LZW repeated repeated repeated payload!"
+    },
+    {
+      "id": "lzw-unsupported-flavour",
+      "filter": "LZWDecode",
+      "input_hex": "00010203"
+    }
+  ]
+}

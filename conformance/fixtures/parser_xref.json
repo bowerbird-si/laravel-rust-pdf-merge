@@ -1,0 +1,127 @@
+{
+    "provenance": {
+        "generator": "conformance/php/generate.php",
+        "php": "8.5",
+        "packages": {
+            "setasign/fpdi": "v2.6.12",
+            "setasign/fpdf": "1.9.0",
+            "webklex/laravel-pdfmerger": "1.3.2"
+        }
+    },
+    "group": "parser_xref",
+    "count": 15,
+    "cases": [
+        {
+            "id": "string-escape-basic",
+            "op": "pdf_string_escape",
+            "ok": true,
+            "output": "a\\(b\\)c\\\\d\\r\\n\\t\\b\\f"
+        },
+        {
+            "id": "string-unescape-escapes-and-octal",
+            "op": "pdf_string_unescape",
+            "ok": true,
+            "output_hex": "48656c6c6f28295c0a0d09080c413053706c697478"
+        },
+        {
+            "id": "name-escape-specials",
+            "op": "pdf_name_escape",
+            "ok": true,
+            "output": "My#20Font#231#2fA#28B#29"
+        },
+        {
+            "id": "name-unescape-hex",
+            "op": "pdf_name_unescape",
+            "ok": true,
+            "output": "My Font#1/A(B)"
+        },
+        {
+            "id": "version-basic-14",
+            "op": "pdf_version",
+            "ok": true,
+            "pdf_version": "1.4"
+        },
+        {
+            "id": "version-catalog-override-and-junk-prefix",
+            "op": "pdf_version",
+            "ok": true,
+            "pdf_version": "1.6"
+        },
+        {
+            "id": "xref-fixed-table",
+            "op": "xref_summary",
+            "ok": true,
+            "size": 6,
+            "reader_count": 1,
+            "page_count": 1,
+            "pdf_version": "1.4"
+        },
+        {
+            "id": "xref-line-fallback",
+            "op": "xref_summary",
+            "ok": true,
+            "size": 6,
+            "reader_count": 1,
+            "page_count": 1,
+            "pdf_version": "1.6"
+        },
+        {
+            "id": "xref-shifted-subsection",
+            "op": "xref_summary",
+            "ok": true,
+            "size": 6,
+            "reader_count": 1,
+            "page_count": 1,
+            "pdf_version": "1.4"
+        },
+        {
+            "id": "xref-incremental-prev",
+            "op": "xref_summary",
+            "ok": true,
+            "size": 8,
+            "reader_count": 2,
+            "page_count": 2,
+            "pdf_version": "1.4"
+        },
+        {
+            "id": "xref-encrypted-rejected",
+            "op": "xref_summary",
+            "ok": false,
+            "error_class": "setasign\\Fpdi\\PdfParser\\CrossReference\\CrossReferenceException",
+            "error_code": 268,
+            "error_message": "This PDF document is encrypted and cannot be processed with FPDI."
+        },
+        {
+            "id": "xref-compressed-stream-php-rejected",
+            "op": "xref_summary",
+            "ok": false,
+            "error_class": "setasign\\Fpdi\\PdfParser\\CrossReference\\CrossReferenceException",
+            "error_code": 267,
+            "error_message": "This PDF document probably uses a compression technique which is not supported by the free parser shipped with FPDI. (See https://www.setasign.com/fpdi-pdf-parser for more details)"
+        },
+        {
+            "id": "xref-cyclic-prev-rejected",
+            "op": "xref_summary",
+            "ok": false,
+            "error_class": "setasign\\Fpdi\\PdfParser\\CrossReference\\CrossReferenceException",
+            "error_code": 269,
+            "error_message": "Cross-references includes cyclic structure."
+        },
+        {
+            "id": "parser-missing-header-error",
+            "op": "parse_raw_bytes",
+            "ok": false,
+            "error_class": "setasign\\Fpdi\\PdfParser\\PdfParserException",
+            "error_code": 4,
+            "error_message": "Unable to find PDF file header."
+        },
+        {
+            "id": "parser-cyclic-indirect-ref-error",
+            "op": "resolve_page",
+            "ok": false,
+            "error_class": "setasign\\Fpdi\\PdfParser\\PdfParserException",
+            "error_code": 0,
+            "error_message": "Indirect reference recursion detected (3)."
+        }
+    ]
+}

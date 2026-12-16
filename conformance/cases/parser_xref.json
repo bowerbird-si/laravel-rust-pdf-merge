@@ -1,0 +1,81 @@
+{
+  "group": "parser_xref",
+  "cases": [
+    {
+      "id": "string-escape-basic",
+      "op": "pdf_string_escape",
+      "input": "a(b)c\\d\r\n\t\b\f"
+    },
+    {
+      "id": "string-unescape-escapes-and-octal",
+      "op": "pdf_string_unescape",
+      "input": "Hello\\(\\)\\\\\\n\\r\\t\\b\\f\\101\\60\\\nSplit\\x"
+    },
+    {
+      "id": "name-escape-specials",
+      "op": "pdf_name_escape",
+      "input": "My Font#1/A(B)"
+    },
+    {
+      "id": "name-unescape-hex",
+      "op": "pdf_name_unescape",
+      "input": "My#20Font#231#2FA#28B#29"
+    },
+    {
+      "id": "version-basic-14",
+      "op": "pdf_version",
+      "pdf": "basic_single.pdf"
+    },
+    {
+      "id": "version-catalog-override-and-junk-prefix",
+      "op": "pdf_version",
+      "pdf": "quirky_xref.pdf"
+    },
+    {
+      "id": "xref-fixed-table",
+      "op": "xref_summary",
+      "pdf": "basic_single.pdf"
+    },
+    {
+      "id": "xref-line-fallback",
+      "op": "xref_summary",
+      "pdf": "quirky_xref.pdf"
+    },
+    {
+      "id": "xref-shifted-subsection",
+      "op": "xref_summary",
+      "pdf": "shifted_xref.pdf"
+    },
+    {
+      "id": "xref-incremental-prev",
+      "op": "xref_summary",
+      "pdf": "incremental_prev.pdf"
+    },
+    {
+      "id": "xref-encrypted-rejected",
+      "op": "xref_summary",
+      "pdf": "encrypted.pdf"
+    },
+    {
+      "id": "xref-compressed-stream-php-rejected",
+      "op": "xref_summary",
+      "pdf": "compressed_xref.pdf"
+    },
+    {
+      "id": "xref-cyclic-prev-rejected",
+      "op": "xref_summary",
+      "pdf": "cyclic_prev.pdf"
+    },
+    {
+      "id": "parser-missing-header-error",
+      "op": "parse_raw_bytes",
+      "bytes_utf8": "not a pdf document at all"
+    },
+    {
+      "id": "parser-cyclic-indirect-ref-error",
+      "op": "resolve_page",
+      "pdf": "cyclic_ref.pdf",
+      "page": 1
+    }
+  ]
+}

@@ -1,0 +1,83 @@
+{
+  "group": "pdf_merger",
+  "cases": [
+    {
+      "id": "merger-two-files-all-auto-orientation",
+      "mode": "merge",
+      "orientation": null,
+      "inputs": [
+        { "kind": "file", "pdf": "basic_single.pdf", "pages": "all", "orientation": null },
+        { "kind": "file", "pdf": "multi_page_boxes.pdf", "pages": "all", "orientation": null }
+      ]
+    },
+    {
+      "id": "merger-selected-pages-reordered",
+      "mode": "merge",
+      "orientation": null,
+      "inputs": [
+        { "kind": "file", "pdf": "multi_page_boxes.pdf", "pages": [3, 1], "orientation": null },
+        { "kind": "string", "pdf": "basic_single.pdf", "pages": [1], "orientation": "L" }
+      ]
+    },
+    {
+      "id": "merger-global-orientation-override",
+      "mode": "merge",
+      "orientation": "L",
+      "inputs": [
+        { "kind": "file", "pdf": "basic_single.pdf", "pages": "all", "orientation": null },
+        { "kind": "file", "pdf": "overlay_stamp.pdf", "pages": "all", "orientation": "P" }
+      ]
+    },
+    {
+      "id": "merger-duplex-odd-adds-blank-page",
+      "mode": "duplex_merge",
+      "orientation": "P",
+      "inputs": [
+        { "kind": "file", "pdf": "basic_single.pdf", "pages": "all", "orientation": null },
+        { "kind": "file", "pdf": "multi_page_boxes.pdf", "pages": [1, 2], "orientation": null },
+        { "kind": "file", "pdf": "overlay_stamp.pdf", "pages": "all", "orientation": null }
+      ]
+    },
+    {
+      "id": "merger-init-resets-queue",
+      "mode": "merge_after_init",
+      "orientation": null,
+      "pre_inputs": [
+        { "kind": "file", "pdf": "rotations.pdf", "pages": "all", "orientation": null }
+      ],
+      "inputs": [
+        { "kind": "file", "pdf": "basic_single.pdf", "pages": "all", "orientation": null }
+      ]
+    },
+    {
+      "id": "merger-empty-error",
+      "mode": "merge",
+      "orientation": null,
+      "inputs": []
+    },
+    {
+      "id": "merger-invalid-pages-error",
+      "mode": "merge",
+      "orientation": null,
+      "inputs": [
+        { "kind": "file", "pdf": "basic_single.pdf", "pages": "1-2", "orientation": null }
+      ]
+    },
+    {
+      "id": "merger-out-of-range-page-error",
+      "mode": "merge",
+      "orientation": null,
+      "inputs": [
+        { "kind": "file", "pdf": "basic_single.pdf", "pages": [99], "orientation": null }
+      ]
+    },
+    {
+      "id": "merger-missing-file-error",
+      "mode": "merge",
+      "orientation": null,
+      "inputs": [
+        { "kind": "file", "pdf": "does_not_exist.pdf", "pages": "all", "orientation": null }
+      ]
+    }
+  ]
+}

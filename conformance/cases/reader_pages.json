@@ -1,0 +1,86 @@
+{
+  "group": "reader_pages",
+  "cases": [
+    {
+      "id": "page-count-basic",
+      "op": "document_summary",
+      "pdf": "basic_single.pdf"
+    },
+    {
+      "id": "page-boxes-all-explicit",
+      "op": "page_boxes",
+      "pdf": "multi_page_boxes.pdf",
+      "page": 1,
+      "fallback": true
+    },
+    {
+      "id": "page-boxes-fallback-true",
+      "op": "page_boxes",
+      "pdf": "multi_page_boxes.pdf",
+      "page": 2,
+      "fallback": true
+    },
+    {
+      "id": "page-boxes-fallback-false",
+      "op": "page_boxes",
+      "pdf": "multi_page_boxes.pdf",
+      "page": 2,
+      "fallback": false
+    },
+    {
+      "id": "page-inherited-attributes",
+      "op": "page_summary",
+      "pdf": "multi_page_boxes.pdf",
+      "page": 3
+    },
+    {
+      "id": "page-content-array-concat",
+      "op": "page_summary",
+      "pdf": "multi_page_boxes.pdf",
+      "page": 2
+    },
+    {
+      "id": "page-rotations-all",
+      "op": "all_pages_summary",
+      "pdf": "rotations.pdf"
+    },
+    {
+      "id": "page-filters-unfiltered-streams",
+      "op": "all_pages_summary",
+      "pdf": "filters_all.pdf"
+    },
+    {
+      "id": "page-incremental-updated-and-added",
+      "op": "all_pages_summary",
+      "pdf": "incremental_prev.pdf"
+    },
+    {
+      "id": "page-empty-contents-and-empty-kids-branch",
+      "op": "all_pages_summary",
+      "pdf": "empty_and_types.pdf"
+    },
+    {
+      "id": "page-external-links-normal-and-rotated",
+      "op": "external_links",
+      "pdf": "links_external.pdf"
+    },
+    {
+      "id": "page-out-of-range-zero",
+      "op": "page_summary",
+      "pdf": "basic_single.pdf",
+      "page": 0
+    },
+    {
+      "id": "page-out-of-range-high",
+      "op": "page_summary",
+      "pdf": "basic_single.pdf",
+      "page": 2
+    },
+    {
+      "id": "page-cyclic-pages-tree",
+      "op": "page_summary",
+      "pdf": "cyclic_pages.pdf",
+      "page": 1
+    }
+  ]
+}

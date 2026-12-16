@@ -1,0 +1,470 @@
+{
+    "provenance": {
+        "generator": "conformance/php/generate.php",
+        "php": "8.5",
+        "packages": {
+            "setasign/fpdi": "v2.6.12",
+            "setasign/fpdf": "1.9.0",
+            "webklex/laravel-pdfmerger": "1.3.2"
+        }
+    },
+    "group": "reader_pages",
+    "count": 14,
+    "cases": [
+        {
+            "id": "page-count-basic",
+            "op": "document_summary",
+            "pdf": "basic_single.pdf",
+            "ok": true,
+            "pdf_version": "1.4",
+            "page_count": 1
+        },
+        {
+            "id": "page-boxes-all-explicit",
+            "op": "page_boxes",
+            "pdf": "multi_page_boxes.pdf",
+            "ok": true,
+            "boxes": {
+                "MediaBox": [
+                    0,
+                    0,
+                    612,
+                    792
+                ],
+                "CropBox": [
+                    20,
+                    30,
+                    592,
+                    762
+                ],
+                "BleedBox": [
+                    15,
+                    25,
+                    597,
+                    767
+                ],
+                "TrimBox": [
+                    25,
+                    35,
+                    587,
+                    757
+                ],
+                "ArtBox": [
+                    40,
+                    50,
+                    572,
+                    742
+                ]
+            }
+        },
+        {
+            "id": "page-boxes-fallback-true",
+            "op": "page_boxes",
+            "pdf": "multi_page_boxes.pdf",
+            "ok": true,
+            "boxes": {
+                "MediaBox": [
+                    10,
+                    20,
+                    600,
+                    420
+                ],
+                "CropBox": [
+                    10,
+                    20,
+                    600,
+                    420
+                ],
+                "BleedBox": [
+                    10,
+                    20,
+                    600,
+                    420
+                ],
+                "TrimBox": [
+                    10,
+                    20,
+                    600,
+                    420
+                ],
+                "ArtBox": [
+                    10,
+                    20,
+                    600,
+                    420
+                ]
+            }
+        },
+        {
+            "id": "page-boxes-fallback-false",
+            "op": "page_boxes",
+            "pdf": "multi_page_boxes.pdf",
+            "ok": true,
+            "boxes": {
+                "MediaBox": [
+                    10,
+                    20,
+                    600,
+                    420
+                ],
+                "CropBox": null,
+                "BleedBox": null,
+                "TrimBox": null,
+                "ArtBox": null
+            }
+        },
+        {
+            "id": "page-inherited-attributes",
+            "op": "page_summary",
+            "pdf": "multi_page_boxes.pdf",
+            "ok": true,
+            "rotation": 90,
+            "crop_box": [
+                0,
+                0,
+                595.28,
+                841.89
+            ],
+            "width_height": [
+                841.89,
+                595.28
+            ],
+            "content_stream": "BT /F1 12 Tf 36 500 Td (Page Three Inherited) Tj ET",
+            "has_resources": true
+        },
+        {
+            "id": "page-content-array-concat",
+            "op": "page_summary",
+            "pdf": "multi_page_boxes.pdf",
+            "ok": true,
+            "rotation": 0,
+            "crop_box": [
+                10,
+                20,
+                600,
+                420
+            ],
+            "width_height": [
+                590,
+                400
+            ],
+            "content_stream": "q 0.9 g 20 30 100 50 re f Q\nBT /F1 12 Tf 40 200 Td (Page Two Array Contents) Tj ET",
+            "has_resources": true
+        },
+        {
+            "id": "page-rotations-all",
+            "op": "all_pages_summary",
+            "pdf": "rotations.pdf",
+            "ok": true,
+            "page_count": 5,
+            "pages": [
+                {
+                    "page": 1,
+                    "rotation": 0,
+                    "crop_box": [
+                        0,
+                        0,
+                        200,
+                        400
+                    ],
+                    "width_height": [
+                        200,
+                        400
+                    ],
+                    "content_stream": "BT /F1 10 Tf 10 100 Td (Rot 0) Tj ET"
+                },
+                {
+                    "page": 2,
+                    "rotation": 90,
+                    "crop_box": [
+                        0,
+                        0,
+                        200,
+                        400
+                    ],
+                    "width_height": [
+                        400,
+                        200
+                    ],
+                    "content_stream": "BT /F1 10 Tf 10 100 Td (Rot 90) Tj ET"
+                },
+                {
+                    "page": 3,
+                    "rotation": 180,
+                    "crop_box": [
+                        0,
+                        0,
+                        200,
+                        400
+                    ],
+                    "width_height": [
+                        200,
+                        400
+                    ],
+                    "content_stream": "BT /F1 10 Tf 10 100 Td (Rot 180) Tj ET"
+                },
+                {
+                    "page": 4,
+                    "rotation": 270,
+                    "crop_box": [
+                        0,
+                        0,
+                        200,
+                        400
+                    ],
+                    "width_height": [
+                        400,
+                        200
+                    ],
+                    "content_stream": "BT /F1 10 Tf 10 100 Td (Rot 270) Tj ET"
+                },
+                {
+                    "page": 5,
+                    "rotation": 270,
+                    "crop_box": [
+                        0,
+                        0,
+                        200,
+                        400
+                    ],
+                    "width_height": [
+                        400,
+                        200
+                    ],
+                    "content_stream": "BT /F1 10 Tf 10 100 Td (Rot -90) Tj ET"
+                }
+            ]
+        },
+        {
+            "id": "page-filters-unfiltered-streams",
+            "op": "all_pages_summary",
+            "pdf": "filters_all.pdf",
+            "ok": true,
+            "page_count": 4,
+            "pages": [
+                {
+                    "page": 1,
+                    "rotation": 0,
+                    "crop_box": [
+                        0,
+                        0,
+                        300,
+                        300
+                    ],
+                    "width_height": [
+                        300,
+                        300
+                    ],
+                    "content_stream": "BT /F1 12 Tf 20 200 Td (Filter Flate) Tj ET"
+                },
+                {
+                    "page": 2,
+                    "rotation": 0,
+                    "crop_box": [
+                        0,
+                        0,
+                        300,
+                        300
+                    ],
+                    "width_height": [
+                        300,
+                        300
+                    ],
+                    "content_stream": "BT /F1 12 Tf 20 200 Td (Filter ASCIIHex) Tj ET"
+                },
+                {
+                    "page": 3,
+                    "rotation": 0,
+                    "crop_box": [
+                        0,
+                        0,
+                        300,
+                        300
+                    ],
+                    "width_height": [
+                        300,
+                        300
+                    ],
+                    "content_stream": "BT /F1 12 Tf 20 200 Td (Filter A85) Tj ET"
+                },
+                {
+                    "page": 4,
+                    "rotation": 0,
+                    "crop_box": [
+                        0,
+                        0,
+                        300,
+                        300
+                    ],
+                    "width_height": [
+                        300,
+                        300
+                    ],
+                    "content_stream": "BT /F1 12 Tf 20 200 Td (Filter LZW) Tj ET\nBT /F1 12 Tf 20 180 Td (Filter Chained) Tj ET"
+                }
+            ]
+        },
+        {
+            "id": "page-incremental-updated-and-added",
+            "op": "all_pages_summary",
+            "pdf": "incremental_prev.pdf",
+            "ok": true,
+            "page_count": 2,
+            "pages": [
+                {
+                    "page": 1,
+                    "rotation": 0,
+                    "crop_box": [
+                        0,
+                        0,
+                        400,
+                        600
+                    ],
+                    "width_height": [
+                        400,
+                        600
+                    ],
+                    "content_stream": "BT /F1 12 Tf 20 500 Td (Updated Page One) Tj ET"
+                },
+                {
+                    "page": 2,
+                    "rotation": 0,
+                    "crop_box": [
+                        0,
+                        0,
+                        400,
+                        600
+                    ],
+                    "width_height": [
+                        400,
+                        600
+                    ],
+                    "content_stream": "BT /F1 12 Tf 20 500 Td (Added Page Two) Tj ET"
+                }
+            ]
+        },
+        {
+            "id": "page-empty-contents-and-empty-kids-branch",
+            "op": "all_pages_summary",
+            "pdf": "empty_and_types.pdf",
+            "ok": true,
+            "page_count": 2,
+            "pages": [
+                {
+                    "page": 1,
+                    "rotation": 0,
+                    "crop_box": [
+                        0,
+                        0,
+                        300,
+                        400
+                    ],
+                    "width_height": [
+                        300,
+                        400
+                    ],
+                    "content_stream": "BT /My#20Font 10 Tf 10 200 Td (Escaped \\(paren\\) \\\\ slash) Tj ET"
+                },
+                {
+                    "page": 2,
+                    "rotation": 0,
+                    "crop_box": [
+                        0,
+                        0,
+                        300,
+                        400
+                    ],
+                    "width_height": [
+                        300,
+                        400
+                    ],
+                    "content_stream": ""
+                }
+            ]
+        },
+        {
+            "id": "page-external-links-normal-and-rotated",
+            "op": "external_links",
+            "pdf": "links_external.pdf",
+            "ok": true,
+            "pages": [
+                {
+                    "page": 1,
+                    "links": [
+                        {
+                            "uri": "https://example.test/one?a=1&b=2",
+                            "rect": [
+                                40,
+                                560,
+                                190,
+                                590
+                            ],
+                            "quad_points": [
+                                40,
+                                590,
+                                190,
+                                590,
+                                40,
+                                560,
+                                190,
+                                560
+                            ]
+                        },
+                        {
+                            "uri": "https://example.test/two",
+                            "rect": [
+                                40,
+                                480,
+                                210,
+                                510
+                            ],
+                            "quad_points": []
+                        }
+                    ]
+                },
+                {
+                    "page": 2,
+                    "links": [
+                        {
+                            "uri": "https://example.test/rotated",
+                            "rect": [
+                                280,
+                                220,
+                                310,
+                                360
+                            ],
+                            "quad_points": []
+                        }
+                    ]
+                }
+            ]
+        },
+        {
+            "id": "page-out-of-range-zero",
+            "op": "page_summary",
+            "pdf": "basic_single.pdf",
+            "ok": false,
+            "error_class": "InvalidArgumentException",
+            "error_code": 0,
+            "error_message": "Page number \"0\" out of available page range (1 - 1)"
+        },
+        {
+            "id": "page-out-of-range-high",
+            "op": "page_summary",
+            "pdf": "basic_single.pdf",
+            "ok": false,
+            "error_class": "InvalidArgumentException",
+            "error_code": 0,
+            "error_message": "Page number \"2\" out of available page range (1 - 1)"
+        },
+        {
+            "id": "page-cyclic-pages-tree",
+            "op": "page_summary",
+            "pdf": "cyclic_pages.pdf",
+            "ok": false,
+            "error_class": "setasign\\Fpdi\\PdfReader\\PdfReaderException",
+            "error_code": 0,
+            "error_message": "Recursive pages dictionary detected."
+        }
+    ]
+}

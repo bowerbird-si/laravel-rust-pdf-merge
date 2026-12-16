@@ -5,17 +5,19 @@ schema = 1
 [upstream]
 package = "setasign/fpdi"
 version = "2.6.12"
-commit = "f4d38c174b4b348fdc4bff8dc75a2372dd7b40be"     # the full commit SHA of that release
+commit = "f4d38c174b4b348fdc4bff8dc75a2372dd7b40be"
 license = "MIT"
 url = "https://github.com/Setasign/FPDI"
 
 [environment]
 # The normative PHP environment, pinned by digest. Fixtures generated elsewhere are not committed.
-image = "dunglas/frankenphp:1.13.1-php8.4-bookworm@sha256:433c1d21d37e256069cd65fbb475cc0d2f75240e49a20584712bbe155b033814"
-php = "8.4"
+image = "dunglas/frankenphp:1.13.1-php8.5-bookworm@sha256:0e36938ef0ec00d872c1cbadecf3fdcea15e445b9d86e0f2fc8ab07ed17686de"
+php = "8.5"
 
 [environment.packages]
+"setasign/fpdf" = "1.9.0"
 "setasign/fpdi" = "v2.6.12"
+"webklex/laravel-pdfmerger" = "1.3.2"
 
 [regenerate]
 setup = "install-php-extensions @composer >/dev/null"
@@ -23,19 +25,268 @@ command = "conformance/generate.sh"
 outputs = ["conformance/fixtures"]
 
 [fixtures]
-count = 0
+count = 69
 source = "self"
 
 [parity]
 level = "partial"
 verified = 2026-12-16
 
-# One row per upstream ability, all `planned` at first. Mark at least one row core = true.
-# A covered ability names specific tests or cases, for example:
-# tests = ["tests/limit.rs::multibyte_ellipsis", "conformance/cases/str.json#limit-multibyte"]
-# See the php-parity skill.
+# ---------------------------------------------------------------------------
+# PDF Parser & Value Types (setasign/fpdi PdfParser)
+# ---------------------------------------------------------------------------
+
 [[ability]]
-id = "example"
-upstream = "Replace with the first ability of setasign/fpdi"
+id = "parser.header_and_version"
+upstream = "PdfParser::getPdfVersion() / PdfReader::getPdfVersion() (header offset, catalog /Version override)"
+status = "planned"
+core = true
+
+[[ability]]
+id = "parser.tokenizer_and_types"
+upstream = "Tokenizer & PdfParser::readValue() (boolean, numeric, name, literal/hex string, array, dict, null, stream, comments)"
+status = "planned"
+core = true
+
+[[ability]]
+id = "parser.string_and_name_escaping"
+upstream = "PdfString::escape() / unescape() and PdfName::escape() / unescape()"
+status = "planned"
+core = true
+
+[[ability]]
+id = "parser.indirect_objects_and_resolve"
+upstream = "PdfParser::getIndirectObject(), PdfType::resolve(), PdfType::flatten() with cycle and nesting guards"
+status = "planned"
+core = true
+
+[[ability]]
+id = "parser.catalog"
+upstream = "PdfParser::getCatalog() (trailer /Root resolution)"
+status = "planned"
+core = true
+
+# ---------------------------------------------------------------------------
+# Cross-Reference Tables, Streams & Object Streams (setasign/fpdi CrossReference)
+# ---------------------------------------------------------------------------
+
+[[ability]]
+id = "xref.table_fixed"
+upstream = "CrossReference + FixedReader (20-byte xref tables, subsections, free entries, faulty subsection shift repair)"
+status = "planned"
+core = true
+
+[[ability]]
+id = "xref.table_line"
+upstream = "CrossReference + LineReader (fallback for irregular xref line lengths and startref typo)"
+status = "planned"
+core = true
+
+[[ability]]
+id = "xref.incremental_prev"
+upstream = "CrossReference /Prev chain for incremental updates and cyclic /Prev detection"
+status = "planned"
+core = true
+
+[[ability]]
+id = "xref.encrypted_rejected"
+upstream = "CrossReference::checkForEncryption() rejects encrypted PDFs with /Encrypt in trailer"
+status = "planned"
+core = true
+
+[[ability]]
+id = "xref.compressed_stream"
+upstream = "CrossReference PDF 1.5+ /Type /XRef cross-reference streams (free FPDI throws COMPRESSED_XREF)"
+status = "planned"
+core = true
+
+[[ability]]
+id = "xref.object_streams"
+upstream = "PDF 1.5+ /Type /ObjStm compressed object streams (free FPDI throws COMPRESSED_XREF)"
+status = "planned"
+core = true
+
+# ---------------------------------------------------------------------------
+# Stream Filters (setasign/fpdi PdfParser\Filter)
+# ---------------------------------------------------------------------------
+
+[[ability]]
+id = "filter.flate"
+upstream = "Flate::decode() (FlateDecode / Fl, zlib + raw deflate fallback, bounded decoded size)"
+status = "planned"
+core = true
+
+[[ability]]
+id = "filter.lzw"
+upstream = "Lzw::decode() (LZWDecode / LZW, early change, bounded decoded size)"
+status = "planned"
+core = true
+
+[[ability]]
+id = "filter.ascii85"
+upstream = "Ascii85::decode() (ASCII85Decode / A85, <~..~>, z zero-tuple, whitespace, partial tuples)"
+status = "planned"
+core = true
+
+[[ability]]
+id = "filter.ascii_hex"
+upstream = "AsciiHex::decode() / encode() (ASCIIHexDecode / AHx, whitespace, odd nibble padding, > EOD)"
+status = "planned"
+core = true
+
+[[ability]]
+id = "filter.chained"
+upstream = "PdfStream::getUnfilteredStream() filter array pipelines and unsupported filter errors"
+status = "planned"
+core = true
+
+[[ability]]
+id = "filter.predictor"
+upstream = "PdfStream /DecodeParms /Predictor (TIFF 2 and PNG 10-15; free FPDI requires commercial add-on)"
+status = "planned"
+
+# ---------------------------------------------------------------------------
+# PDF Reader & Page Model (setasign/fpdi PdfReader)
+# ---------------------------------------------------------------------------
+
+[[ability]]
+id = "reader.page_count"
+upstream = "PdfReader::getPageCount()"
+status = "planned"
+core = true
+
+[[ability]]
+id = "reader.page_tree"
+upstream = "PdfReader::getPage() (flat and nested /Pages trees, empty /Kids recovery, cycle detection, bounds check)"
+status = "planned"
+core = true
+
+[[ability]]
+id = "reader.page_boundaries"
+upstream = "Page::getBoundary() and PageBoundaries (MediaBox, CropBox, BleedBox, TrimBox, ArtBox, fallback chain)"
+status = "planned"
+core = true
+
+[[ability]]
+id = "reader.page_inheritance"
+upstream = "Page::getAttribute() inheritance of Resources, MediaBox, CropBox, and Rotate from /Parent"
+status = "planned"
+core = true
+
+[[ability]]
+id = "reader.page_rotation_and_size"
+upstream = "Page::getRotation() and Page::getWidthAndHeight() (0/90/180/270 and negative normalization)"
+status = "planned"
+core = true
+
+[[ability]]
+id = "reader.page_content_stream"
+upstream = "Page::getContentStream() (absent, single stream, or array of streams joined by newline)"
+status = "planned"
+core = true
+
+[[ability]]
+id = "reader.external_links"
+upstream = "Page::getExternalLinks() (URI link annotations, normalized Rect and QuadPoints, flattened dicts)"
+status = "planned"
+
+# ---------------------------------------------------------------------------
+# FPDI Template Import & Minimal FPDF Writer (setasign/fpdi + setasign/fpdf)
+# ---------------------------------------------------------------------------
+
+[[ability]]
+id = "fpdi.set_source_file"
+upstream = "Fpdi::setSourceFile() / setSourceFileWithParserParams() (returns page count, bumps min PDF version)"
+status = "planned"
+core = true
+
+[[ability]]
+id = "fpdi.import_page"
+upstream = "Fpdi::importPage() (Form XObject, BBox, Resources, Matrix, Group transparency, dedup cache, external links)"
+status = "planned"
+core = true
+
+[[ability]]
+id = "fpdi.get_template_size"
+upstream = "Fpdi::getTemplateSize() / getImportedPageSize() (aspect-ratio scaling, orientation L/P, positive guard)"
+status = "planned"
+core = true
+
+[[ability]]
+id = "fpdi.use_template"
+upstream = "Fpdi::useTemplate() / useImportedPage() (position, scaling, adjustPageSize, overlay/stamp, external links)"
+status = "planned"
+core = true
+
+[[ability]]
+id = "fpdi.custom_templates"
+upstream = "FpdfTpl::beginTemplate() / endTemplate() / useTemplate() reusable Form XObject templates"
+status = "planned"
+
+[[ability]]
+id = "fpdi.writer_pages_and_units"
+upstream = "Minimal FPDF 1.9.0 writer (orientation P/L, units pt/mm/cm/in, A3/A4/A5/Letter/Legal/custom, AddPage, setPageFormat, compression, metadata, Output)"
+status = "planned"
+core = true
+
+[[ability]]
+id = "fpdi.cleanup"
+upstream = "Fpdi::cleanUp() releases loaded source readers"
+status = "planned"
+
+[[ability]]
+id = "fpdi.php_writer_backends"
+upstream = "setasign\\Fpdi\\Tcpdf\\Fpdi and setasign\\Fpdi\\Tfpdf\\Fpdi PHP writer class adapters"
+status = "planned"
+
+# ---------------------------------------------------------------------------
+# Laravel PDFMerger Wrapper (webklex/laravel-pdfmerger 1.3.2)
+# ---------------------------------------------------------------------------
+
+[[ability]]
+id = "merger.init"
+upstream = "PDFMerger::init() resets internal FPDI document and queued files"
+status = "planned"
+core = true
+
+[[ability]]
+id = "merger.add_pdf_and_string"
+upstream = "PDFMerger::addPDF() / addString() queues file path or raw bytes with page selection and orientation"
+status = "planned"
+core = true
+
+[[ability]]
+id = "merger.merge"
+upstream = "PDFMerger::merge() merges queued documents with per-file, global, or automatic page orientation"
+status = "planned"
+core = true
+
+[[ability]]
+id = "merger.duplex_merge"
+upstream = "PDFMerger::duplexMerge() inserts a blank page after documents leaving an odd page count"
+status = "planned"
+core = true
+
+[[ability]]
+id = "merger.set_file_name"
+upstream = "PDFMerger::setFileName() sets output filename (default 'undefined.pdf')"
+status = "planned"
+core = true
+
+[[ability]]
+id = "merger.output_and_save"
+upstream = "PDFMerger::output() / save() returns merged PDF bytes or writes to filesystem"
+status = "planned"
+core = true
+
+[[ability]]
+id = "merger.stream_and_download"
+upstream = "PDFMerger::stream() / download() returns inline or attachment HTTP response with application/pdf"
+status = "planned"
+core = true
+
+[[ability]]
+id = "laravel.service_provider_and_facade"
+upstream = "PDFMergerServiceProvider and PDFMergerFacade container registration"
 status = "planned"
 core = true

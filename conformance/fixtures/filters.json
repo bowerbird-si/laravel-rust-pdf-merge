@@ -1,0 +1,124 @@
+{
+    "provenance": {
+        "generator": "conformance/php/generate.php",
+        "php": "8.5",
+        "packages": {
+            "setasign/fpdi": "v2.6.12",
+            "setasign/fpdf": "1.9.0",
+            "webklex/laravel-pdfmerger": "1.3.2"
+        }
+    },
+    "group": "filters",
+    "count": 16,
+    "cases": [
+        {
+            "id": "flate-basic-zlib",
+            "filter": "FlateDecode",
+            "ok": true,
+            "output_hex": "48656c6c6f20776f726c64",
+            "output_utf8": "Hello world"
+        },
+        {
+            "id": "flate-empty",
+            "filter": "FlateDecode",
+            "ok": true,
+            "output_hex": "",
+            "output_utf8": ""
+        },
+        {
+            "id": "flate-corrupt",
+            "filter": "FlateDecode",
+            "ok": false,
+            "error_class": "setasign\\Fpdi\\PdfParser\\Filter\\FlateException",
+            "error_code": 1026,
+            "error_message": "Error while decompressing stream."
+        },
+        {
+            "id": "asciihex-basic",
+            "filter": "ASCIIHexDecode",
+            "ok": true,
+            "output_hex": "48656c6c6f20504446"
+        },
+        {
+            "id": "asciihex-whitespace-and-odd",
+            "filter": "ASCIIHexDecode",
+            "ok": true,
+            "output_hex": "48656c6c6f50"
+        },
+        {
+            "id": "asciihex-encode-eod",
+            "filter": "ASCIIHexEncode",
+            "ok": true,
+            "output_utf8": "48656c6c6f20504446>"
+        },
+        {
+            "id": "asciihex-encode-no-eod",
+            "filter": "ASCIIHexEncode",
+            "ok": true,
+            "output_utf8": "48656c6c6f20504446"
+        },
+        {
+            "id": "ascii85-basic",
+            "filter": "ASCII85Decode",
+            "ok": true,
+            "output_hex": "48656c6c6f20776f726c6421"
+        },
+        {
+            "id": "ascii85-zero-tuple-and-whitespace",
+            "filter": "ASCII85Decode",
+            "ok": true,
+            "output_hex": "0000000048656c6c"
+        },
+        {
+            "id": "ascii85-partial-2",
+            "filter": "ASCII85Decode",
+            "ok": true,
+            "output_hex": "41"
+        },
+        {
+            "id": "ascii85-partial-3",
+            "filter": "ASCII85Decode",
+            "ok": true,
+            "output_hex": "4142"
+        },
+        {
+            "id": "ascii85-partial-4",
+            "filter": "ASCII85Decode",
+            "ok": true,
+            "output_hex": "414243"
+        },
+        {
+            "id": "ascii85-illegal-char",
+            "filter": "ASCII85Decode",
+            "ok": false,
+            "error_class": "setasign\\Fpdi\\PdfParser\\Filter\\Ascii85Exception",
+            "error_code": 769,
+            "error_message": "Illegal character found while ASCII85 decode."
+        },
+        {
+            "id": "ascii85-illegal-length",
+            "filter": "ASCII85Decode",
+            "ok": false,
+            "error_class": "setasign\\Fpdi\\PdfParser\\Filter\\Ascii85Exception",
+            "error_code": 770,
+            "error_message": "Illegal length while ASCII85 decode."
+        },
+        {
+            "id": "lzw-basic",
+            "filter": "LZWDecode",
+            "input_hex": "8014cf26e3a1a0ca743498c404c2d15c4072329c0ca613a194c90f88c4e2b178844a2916101c0c279361bcc26410c040",
+            "ok": true,
+            "output_hex": "53796e746865746963204c5a57207265706561746564207265706561746564207265706561746564207061796c6f616421",
+            "output_utf8": "Synthetic LZW repeated repeated repeated payload!"
+        },
+        {
+            "id": "lzw-unsupported-flavour",
+            "filter": "LZWDecode",
+            "input_hex": "00010203",
+            "ok": false,
+            "error_class": "setasign\\Fpdi\\PdfParser\\Filter\\LzwException",
+            "error_code": 1281,
+            "error_message": "LZW flavour not supported."
+        }
+    ]
+}

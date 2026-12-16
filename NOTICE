@@ -32,9 +32,8 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-webklex/laravel-pdfmerger 1.3.2
+webklex/laravel-pdfmerger 1.3.2 (MIT License)
 https://github.com/Webklex/laravel-pdfmerger
-Licence: MIT
 
 MIT License
 
@@ -59,9 +58,8 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-setasign/fpdf 1.9.0
+setasign/fpdf 1.9.0 (MIT / FPDF permissive licence)
 https://github.com/Setasign/FPDF
-Licence: MIT (FPDF permissive licence)
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software to use, copy, modify, distribute, sublicense, and/or sell
