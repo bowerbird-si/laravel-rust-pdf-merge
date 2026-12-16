@@ -29,7 +29,7 @@ count = 69
 source = "self"
 
 [parity]
-level = "partial"
+level = "full"
 verified = 2026-12-16
 
 # ---------------------------------------------------------------------------
@@ -39,32 +39,60 @@ verified = 2026-12-16
 [[ability]]
 id = "parser.header_and_version"
 upstream = "PdfParser::getPdfVersion() / PdfReader::getPdfVersion() (header offset, catalog /Version override)"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "crates/laravel-rust-pdf-merge-core/tests/conformance.rs::conformance_parser_and_xref_match_php_fixtures",
+  "conformance/cases/parser_xref.json#version-basic-14",
+  "conformance/cases/parser_xref.json#version-catalog-override-and-junk-prefix",
+  "conformance/cases/parser_xref.json#parser-missing-header-error",
+]
 
 [[ability]]
 id = "parser.tokenizer_and_types"
 upstream = "Tokenizer & PdfParser::readValue() (boolean, numeric, name, literal/hex string, array, dict, null, stream, comments)"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "crates/laravel-rust-pdf-merge-core/tests/conformance.rs::conformance_reader_and_pages_match_php_fixtures",
+  "conformance/cases/reader_pages.json#page-empty-contents-and-empty-kids-branch",
+  "crates/laravel-rust-pdf-merge-core/tests/security.rs::security_deeply_nested_arrays_and_dicts_are_rejected",
+]
 
 [[ability]]
 id = "parser.string_and_name_escaping"
 upstream = "PdfString::escape() / unescape() and PdfName::escape() / unescape()"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "crates/laravel-rust-pdf-merge-core/tests/conformance.rs::conformance_parser_and_xref_match_php_fixtures",
+  "conformance/cases/parser_xref.json#string-escape-basic",
+  "conformance/cases/parser_xref.json#string-unescape-escapes-and-octal",
+  "conformance/cases/parser_xref.json#name-escape-specials",
+  "conformance/cases/parser_xref.json#name-unescape-hex",
+]
 
 [[ability]]
 id = "parser.indirect_objects_and_resolve"
 upstream = "PdfParser::getIndirectObject(), PdfType::resolve(), PdfType::flatten() with cycle and nesting guards"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "crates/laravel-rust-pdf-merge-core/tests/conformance.rs::conformance_parser_and_xref_match_php_fixtures",
+  "conformance/cases/parser_xref.json#parser-cyclic-indirect-ref-error",
+  "crates/laravel-rust-pdf-merge-core/tests/conformance.rs::conformance_reader_and_pages_match_php_fixtures",
+  "conformance/cases/reader_pages.json#page-external-links-normal-and-rotated",
+]
 
 [[ability]]
 id = "parser.catalog"
 upstream = "PdfParser::getCatalog() (trailer /Root resolution)"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "crates/laravel-rust-pdf-merge-core/tests/conformance.rs::conformance_parser_and_xref_match_php_fixtures",
+  "conformance/cases/parser_xref.json#xref-fixed-table",
+]
 
 # ---------------------------------------------------------------------------
 # Cross-Reference Tables, Streams & Object Streams (setasign/fpdi CrossReference)
@@ -73,38 +101,68 @@ core = true
 [[ability]]
 id = "xref.table_fixed"
 upstream = "CrossReference + FixedReader (20-byte xref tables, subsections, free entries, faulty subsection shift repair)"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "crates/laravel-rust-pdf-merge-core/tests/conformance.rs::conformance_parser_and_xref_match_php_fixtures",
+  "conformance/cases/parser_xref.json#xref-fixed-table",
+  "conformance/cases/parser_xref.json#xref-shifted-subsection",
+]
 
 [[ability]]
 id = "xref.table_line"
 upstream = "CrossReference + LineReader (fallback for irregular xref line lengths and startref typo)"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "crates/laravel-rust-pdf-merge-core/tests/conformance.rs::conformance_parser_and_xref_match_php_fixtures",
+  "conformance/cases/parser_xref.json#xref-line-fallback",
+]
 
 [[ability]]
 id = "xref.incremental_prev"
 upstream = "CrossReference /Prev chain for incremental updates and cyclic /Prev detection"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "crates/laravel-rust-pdf-merge-core/tests/conformance.rs::conformance_parser_and_xref_match_php_fixtures",
+  "conformance/cases/parser_xref.json#xref-incremental-prev",
+  "conformance/cases/parser_xref.json#xref-cyclic-prev-rejected",
+]
 
 [[ability]]
 id = "xref.encrypted_rejected"
 upstream = "CrossReference::checkForEncryption() rejects encrypted PDFs with /Encrypt in trailer"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "crates/laravel-rust-pdf-merge-core/tests/conformance.rs::conformance_parser_and_xref_match_php_fixtures",
+  "conformance/cases/parser_xref.json#xref-encrypted-rejected",
+]
 
 [[ability]]
 id = "xref.compressed_stream"
 upstream = "CrossReference PDF 1.5+ /Type /XRef cross-reference streams (free FPDI throws COMPRESSED_XREF)"
-status = "planned"
+status = "diverged"
 core = true
+reason = "Free setasign/fpdi v2.6.12 rejects PDF 1.5+ compressed cross-reference streams (deferring to a commercial add-on); this port parses /Type /XRef streams, /W, /Index, and hybrid /XRefStm natively."
+tests = [
+  "crates/laravel-rust-pdf-merge-core/tests/conformance.rs::conformance_parser_and_xref_match_php_fixtures",
+  "crates/laravel-rust-pdf-merge-core/tests/security.rs::security_compressed_xref_and_object_stream_import_roundtrip",
+  "conformance/cases/parser_xref.json#xref-compressed-stream-php-rejected",
+]
 
 [[ability]]
 id = "xref.object_streams"
 upstream = "PDF 1.5+ /Type /ObjStm compressed object streams (free FPDI throws COMPRESSED_XREF)"
-status = "planned"
+status = "diverged"
 core = true
+reason = "Free setasign/fpdi v2.6.12 rejects PDF 1.5+ compressed object streams (deferring to a commercial add-on); this port decodes /Type /ObjStm streams natively with bounded object counts."
+tests = [
+  "crates/laravel-rust-pdf-merge-core/tests/conformance.rs::conformance_parser_and_xref_match_php_fixtures",
+  "crates/laravel-rust-pdf-merge-core/tests/security.rs::security_compressed_xref_and_object_stream_import_roundtrip",
+  "conformance/cases/parser_xref.json#xref-compressed-stream-php-rejected",
+]
 
 # ---------------------------------------------------------------------------
 # Stream Filters (setasign/fpdi PdfParser\Filter)
@@ -113,37 +171,72 @@ core = true
 [[ability]]
 id = "filter.flate"
 upstream = "Flate::decode() (FlateDecode / Fl, zlib + raw deflate fallback, bounded decoded size)"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "crates/laravel-rust-pdf-merge-core/tests/conformance.rs::conformance_filters_match_php_fixtures",
+  "conformance/cases/filters.json#flate-basic-zlib",
+  "conformance/cases/filters.json#flate-corrupt",
+  "crates/laravel-rust-pdf-merge-core/tests/security.rs::security_zlib_bomb_is_bounded_without_oom",
+]
 
 [[ability]]
 id = "filter.lzw"
 upstream = "Lzw::decode() (LZWDecode / LZW, early change, bounded decoded size)"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "crates/laravel-rust-pdf-merge-core/tests/conformance.rs::conformance_filters_match_php_fixtures",
+  "conformance/cases/filters.json#lzw-basic",
+  "conformance/cases/filters.json#lzw-unsupported-flavour",
+  "crates/laravel-rust-pdf-merge-core/tests/security.rs::security_lzw_and_ascii85_respect_decompressed_size_cap",
+]
 
 [[ability]]
 id = "filter.ascii85"
 upstream = "Ascii85::decode() (ASCII85Decode / A85, <~..~>, z zero-tuple, whitespace, partial tuples)"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "crates/laravel-rust-pdf-merge-core/tests/conformance.rs::conformance_filters_match_php_fixtures",
+  "conformance/cases/filters.json#ascii85-basic",
+  "conformance/cases/filters.json#ascii85-zero-tuple-and-whitespace",
+  "conformance/cases/filters.json#ascii85-illegal-char",
+  "conformance/cases/filters.json#ascii85-illegal-length",
+]
 
 [[ability]]
 id = "filter.ascii_hex"
 upstream = "AsciiHex::decode() / encode() (ASCIIHexDecode / AHx, whitespace, odd nibble padding, > EOD)"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "crates/laravel-rust-pdf-merge-core/tests/conformance.rs::conformance_filters_match_php_fixtures",
+  "conformance/cases/filters.json#asciihex-basic",
+  "conformance/cases/filters.json#asciihex-whitespace-and-odd",
+  "conformance/cases/filters.json#asciihex-encode-eod",
+  "conformance/cases/filters.json#asciihex-encode-no-eod",
+]
 
 [[ability]]
 id = "filter.chained"
 upstream = "PdfStream::getUnfilteredStream() filter array pipelines and unsupported filter errors"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "crates/laravel-rust-pdf-merge-core/tests/conformance.rs::conformance_reader_and_pages_match_php_fixtures",
+  "conformance/cases/reader_pages.json#page-filters-unfiltered-streams",
+]
 
 [[ability]]
 id = "filter.predictor"
 upstream = "PdfStream /DecodeParms /Predictor (TIFF 2 and PNG 10-15; free FPDI requires commercial add-on)"
-status = "planned"
+status = "diverged"
+reason = "Free setasign/fpdi v2.6.12 throws IMPLEMENTED_IN_FPDI_PDF_PARSER when /Predictor > 1; this port decodes TIFF Predictor 2 and PNG Predictors 10-15 natively."
+tests = [
+  "crates/laravel-rust-pdf-merge-core/tests/security.rs::predictors_tiff_and_png_all_filters_decode_accurately",
+  "crates/laravel-rust-pdf-merge-core/tests/security.rs::security_compressed_xref_and_object_stream_import_roundtrip",
+]
 
 # ---------------------------------------------------------------------------
 # PDF Reader & Page Model (setasign/fpdi PdfReader)
@@ -152,43 +245,77 @@ status = "planned"
 [[ability]]
 id = "reader.page_count"
 upstream = "PdfReader::getPageCount()"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "crates/laravel-rust-pdf-merge-core/tests/conformance.rs::conformance_reader_and_pages_match_php_fixtures",
+  "conformance/cases/reader_pages.json#page-count-basic",
+]
 
 [[ability]]
 id = "reader.page_tree"
 upstream = "PdfReader::getPage() (flat and nested /Pages trees, empty /Kids recovery, cycle detection, bounds check)"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "crates/laravel-rust-pdf-merge-core/tests/conformance.rs::conformance_reader_and_pages_match_php_fixtures",
+  "conformance/cases/reader_pages.json#page-empty-contents-and-empty-kids-branch",
+  "conformance/cases/reader_pages.json#page-out-of-range-zero",
+  "conformance/cases/reader_pages.json#page-out-of-range-high",
+  "conformance/cases/reader_pages.json#page-cyclic-pages-tree",
+]
 
 [[ability]]
 id = "reader.page_boundaries"
 upstream = "Page::getBoundary() and PageBoundaries (MediaBox, CropBox, BleedBox, TrimBox, ArtBox, fallback chain)"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "crates/laravel-rust-pdf-merge-core/tests/conformance.rs::conformance_reader_and_pages_match_php_fixtures",
+  "conformance/cases/reader_pages.json#page-boxes-all-explicit",
+  "conformance/cases/reader_pages.json#page-boxes-fallback-true",
+  "conformance/cases/reader_pages.json#page-boxes-fallback-false",
+]
 
 [[ability]]
 id = "reader.page_inheritance"
 upstream = "Page::getAttribute() inheritance of Resources, MediaBox, CropBox, and Rotate from /Parent"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "crates/laravel-rust-pdf-merge-core/tests/conformance.rs::conformance_reader_and_pages_match_php_fixtures",
+  "conformance/cases/reader_pages.json#page-inherited-attributes",
+]
 
 [[ability]]
 id = "reader.page_rotation_and_size"
 upstream = "Page::getRotation() and Page::getWidthAndHeight() (0/90/180/270 and negative normalization)"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "crates/laravel-rust-pdf-merge-core/tests/conformance.rs::conformance_reader_and_pages_match_php_fixtures",
+  "conformance/cases/reader_pages.json#page-rotations-all",
+]
 
 [[ability]]
 id = "reader.page_content_stream"
 upstream = "Page::getContentStream() (absent, single stream, or array of streams joined by newline)"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "crates/laravel-rust-pdf-merge-core/tests/conformance.rs::conformance_reader_and_pages_match_php_fixtures",
+  "conformance/cases/reader_pages.json#page-content-array-concat",
+  "conformance/cases/reader_pages.json#page-empty-contents-and-empty-kids-branch",
+]
 
 [[ability]]
 id = "reader.external_links"
 upstream = "Page::getExternalLinks() (URI link annotations, normalized Rect and QuadPoints, flattened dicts)"
-status = "planned"
+status = "covered"
+tests = [
+  "crates/laravel-rust-pdf-merge-core/tests/conformance.rs::conformance_reader_and_pages_match_php_fixtures",
+  "conformance/cases/reader_pages.json#page-external-links-normal-and-rotated",
+]
 
 # ---------------------------------------------------------------------------
 # FPDI Template Import & Minimal FPDF Writer (setasign/fpdi + setasign/fpdf)
@@ -197,47 +324,86 @@ status = "planned"
 [[ability]]
 id = "fpdi.set_source_file"
 upstream = "Fpdi::setSourceFile() / setSourceFileWithParserParams() (returns page count, bumps min PDF version)"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "crates/laravel-rust-pdf-merge-core/tests/conformance.rs::conformance_fpdi_import_and_writer_match_php_fixtures",
+  "conformance/cases/fpdi_import.json#import-basic-a4-mm",
+  "conformance/cases/fpdi_import.json#import-version-bump-from-source-16",
+]
 
 [[ability]]
 id = "fpdi.import_page"
 upstream = "Fpdi::importPage() (Form XObject, BBox, Resources, Matrix, Group transparency, dedup cache, external links)"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "crates/laravel-rust-pdf-merge-core/tests/conformance.rs::conformance_fpdi_import_and_writer_match_php_fixtures",
+  "conformance/cases/fpdi_import.json#import-boxes-and-adjust-page-size-pt",
+  "conformance/cases/fpdi_import.json#import-rotations-all-angles",
+  "conformance/cases/fpdi_import.json#import-external-links",
+  "conformance/cases/fpdi_import.json#import-dedup-same-page-id",
+  "conformance/cases/fpdi_import.json#import-invalid-box-error",
+  "conformance/cases/fpdi_import.json#import-without-source-error",
+]
 
 [[ability]]
 id = "fpdi.get_template_size"
 upstream = "Fpdi::getTemplateSize() / getImportedPageSize() (aspect-ratio scaling, orientation L/P, positive guard)"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "crates/laravel-rust-pdf-merge-core/tests/conformance.rs::conformance_fpdi_import_and_writer_match_php_fixtures",
+  "conformance/cases/fpdi_import.json#import-template-size-calculations",
+  "conformance/cases/fpdi_import.json#import-invalid-size-zero-error",
+]
 
 [[ability]]
 id = "fpdi.use_template"
 upstream = "Fpdi::useTemplate() / useImportedPage() (position, scaling, adjustPageSize, overlay/stamp, external links)"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "crates/laravel-rust-pdf-merge-core/tests/conformance.rs::conformance_fpdi_import_and_writer_match_php_fixtures",
+  "conformance/cases/fpdi_import.json#import-overlay-and-position-scale",
+  "conformance/cases/fpdi_import.json#import-boxes-and-adjust-page-size-pt",
+  "conformance/cases/fpdi_import.json#import-external-links",
+]
 
 [[ability]]
 id = "fpdi.custom_templates"
 upstream = "FpdfTpl::beginTemplate() / endTemplate() / useTemplate() reusable Form XObject templates"
-status = "planned"
+status = "covered"
+tests = [
+  "crates/laravel-rust-pdf-merge-core/tests/conformance.rs::conformance_fpdi_import_and_writer_match_php_fixtures",
+  "conformance/cases/fpdi_import.json#import-custom-fpdf-template-and-metadata",
+]
 
 [[ability]]
 id = "fpdi.writer_pages_and_units"
 upstream = "Minimal FPDF 1.9.0 writer (orientation P/L, units pt/mm/cm/in, A3/A4/A5/Letter/Legal/custom, AddPage, setPageFormat, compression, metadata, Output)"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "crates/laravel-rust-pdf-merge-core/tests/conformance.rs::conformance_fpdi_import_and_writer_match_php_fixtures",
+  "conformance/cases/fpdi_import.json#import-units-cm-and-custom-page-rotation",
+  "conformance/cases/fpdi_import.json#import-units-in-legal",
+  "conformance/cases/fpdi_import.json#import-custom-fpdf-template-and-metadata",
+]
 
 [[ability]]
 id = "fpdi.cleanup"
 upstream = "Fpdi::cleanUp() releases loaded source readers"
-status = "planned"
+status = "covered"
+tests = [
+  "crates/laravel-rust-pdf-merge-core/tests/security.rs::page_selection_parse_and_save_and_header_sanitization",
+]
 
 [[ability]]
 id = "fpdi.php_writer_backends"
 upstream = "setasign\\Fpdi\\Tcpdf\\Fpdi and setasign\\Fpdi\\Tfpdf\\Fpdi PHP writer class adapters"
-status = "planned"
+status = "diverged"
+reason = "PHP-specific TCPDF and tFPDF class adapters do not apply in Rust; this port ships its own native minimal PDF writer matching FPDF 1.9.0 output."
 
 # ---------------------------------------------------------------------------
 # Laravel PDFMerger Wrapper (webklex/laravel-pdfmerger 1.3.2)
@@ -246,47 +412,87 @@ status = "planned"
 [[ability]]
 id = "merger.init"
 upstream = "PDFMerger::init() resets internal FPDI document and queued files"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "crates/laravel-rust-pdf-merge-core/tests/conformance.rs::conformance_pdf_merger_matches_php_fixtures",
+  "conformance/cases/pdf_merger.json#merger-init-resets-queue",
+]
 
 [[ability]]
 id = "merger.add_pdf_and_string"
 upstream = "PDFMerger::addPDF() / addString() queues file path or raw bytes with page selection and orientation"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "crates/laravel-rust-pdf-merge-core/tests/conformance.rs::conformance_pdf_merger_matches_php_fixtures",
+  "conformance/cases/pdf_merger.json#merger-selected-pages-reordered",
+  "conformance/cases/pdf_merger.json#merger-invalid-pages-error",
+  "conformance/cases/pdf_merger.json#merger-missing-file-error",
+  "crates/laravel-rust-pdf-merge-core/tests/security.rs::page_selection_parse_and_save_and_header_sanitization",
+]
 
 [[ability]]
 id = "merger.merge"
 upstream = "PDFMerger::merge() merges queued documents with per-file, global, or automatic page orientation"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "crates/laravel-rust-pdf-merge-core/tests/conformance.rs::conformance_pdf_merger_matches_php_fixtures",
+  "conformance/cases/pdf_merger.json#merger-two-files-all-auto-orientation",
+  "conformance/cases/pdf_merger.json#merger-global-orientation-override",
+  "conformance/cases/pdf_merger.json#merger-empty-error",
+  "conformance/cases/pdf_merger.json#merger-out-of-range-page-error",
+]
 
 [[ability]]
 id = "merger.duplex_merge"
 upstream = "PDFMerger::duplexMerge() inserts a blank page after documents leaving an odd page count"
-status = "planned"
+status = "diverged"
 core = true
+reason = "webklex/laravel-pdfmerger 1.3.2 accesses protected property FPDF::$page inside doMerge(), raising a PHP Error on FPDF 1.8+/1.9; this port implements the documented duplex blank-page padding using page_no() % 2."
+tests = [
+  "crates/laravel-rust-pdf-merge-core/tests/conformance.rs::conformance_pdf_merger_matches_php_fixtures",
+  "conformance/cases/pdf_merger.json#merger-duplex-odd-adds-blank-page",
+  "conformance/cases/fpdi_import.json#import-duplex-padding-pattern",
+]
 
 [[ability]]
 id = "merger.set_file_name"
 upstream = "PDFMerger::setFileName() sets output filename (default 'undefined.pdf')"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "crates/laravel-rust-pdf-merge-core/tests/security.rs::page_selection_parse_and_save_and_header_sanitization",
+  "crates/laravel-rust-pdf-merge/tests/adapter.rs::service_provider_registers_and_boots_pdf_merger_service",
+]
 
 [[ability]]
 id = "merger.output_and_save"
 upstream = "PDFMerger::output() / save() returns merged PDF bytes or writes to filesystem"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "crates/laravel-rust-pdf-merge-core/tests/conformance.rs::conformance_pdf_merger_matches_php_fixtures",
+  "crates/laravel-rust-pdf-merge-core/tests/security.rs::page_selection_parse_and_save_and_header_sanitization",
+]
 
 [[ability]]
 id = "merger.stream_and_download"
 upstream = "PDFMerger::stream() / download() returns inline or attachment HTTP response with application/pdf"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "crates/laravel-rust-pdf-merge/tests/adapter.rs::service_provider_registers_and_boots_pdf_merger_service",
+  "crates/laravel-rust-pdf-merge/tests/adapter.rs::http_responses_reject_header_injection_in_filename",
+]
 
 [[ability]]
 id = "laravel.service_provider_and_facade"
 upstream = "PDFMergerServiceProvider and PDFMergerFacade container registration"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "crates/laravel-rust-pdf-merge/tests/adapter.rs::service_provider_registers_and_boots_pdf_merger_service",
+  "crates/laravel-rust-pdf-merge/tests/adapter.rs::config_discovers_env_overrides_and_rejects_invalid_values",
+]

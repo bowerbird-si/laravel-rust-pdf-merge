@@ -1,0 +1,83 @@
+tagline = "Rust port of setasign/fpdi and webklex/laravel-pdfmerger: parse PDFs, import pages as templates, and merge documents."
+lead = "Parses existing PDFs (traditional xref tables, incremental /Prev updates, PDF 1.5+ cross-reference streams, and object streams), imports pages as scaled or rotated Form XObject templates, overlays stationery or stamps, and merges page ranges with duplex padding and bounded security limits. Verified against 69 PHP-generated fixtures."
+install = "cargo add --git https://github.com/bowerbird-si/laravel-rust-pdf-merge laravel-rust-pdf-merge"
+
+[[feature]]
+title = "PDF parser with xref tables and streams"
+text = "Parses standard 20-byte and irregular xref tables, incremental /Prev chains, PDF 1.5+ /Type /XRef streams, /Type /ObjStm object streams, and TIFF/PNG predictors."
+
+[[feature]]
+title = "All FPDI stream filters"
+text = "Decodes FlateDecode (zlib and raw deflate), LZWDecode, ASCII85Decode, ASCIIHexDecode, and chained filter arrays with strict decompressed-size caps."
+
+[[feature]]
+title = "Page templates, overlays, and links"
+text = "Imports pages as Form XObjects with MediaBox/CropBox/BleedBox/TrimBox/ArtBox, inherited attributes, rotation matrices, transparency groups, and external URI links."
+
+[[feature]]
+title = "PDFMerger and duplex printing"
+text = "Queues files or in-memory byte buffers, selects page ranges, controls per-file or global orientation, and inserts duplex blank pages."
+
+[[feature]]
+title = "Bounded untrusted PDF parsing"
+text = "Enforces ParserLimits on input size, zlib/LZW decompression bombs, nesting depth, xref chains, object counts, and cycle detection with zero unsafe code."
+
+[[feature]]
+title = "Framework-free core plus Laravel 0.3 adapter"
+text = "Use laravel-rust-pdf-merge-core standalone or register PdfMergeServiceProvider for PDF_MERGE_* config, PdfMergerService, and safe PDF HTTP responses."
+
+[[example]]
+title = "Merge PDFs with PdfMerger"
+text = "Queue in-memory PDFs, select page ranges, and produce a combined PDF document."
+lang = "rust"
+code = """
+use laravel_rust_pdf_merge::{PageSelection, PdfError, PdfMerger};
+
+fn merge_pack(cover: Vec<u8>, body: Vec<u8>) -> Result<Vec<u8>, PdfError> {
+    let mut merger = PdfMerger::new();
+    merger.set_file_name("pack.pdf");
+    merger.add_bytes(cover, PageSelection::parse("1")?, None)?;
+    merger.add_bytes(body, PageSelection::All, None)?;
+    merger.merge(None)?;
+    merger.output()
+}
+"""
+
+[[example]]
+title = "Overlay a stamp with Fpdi"
+text = "Import a base page and a letterhead stamp as Form XObjects and place both on one page."
+lang = "rust"
+code = """
+use laravel_rust_pdf_merge::{
+    Fpdi, Orientation, PageSize, PdfError, Unit, UseTemplateOptions,
+};
+
+fn apply_stamp(base_pdf: Vec<u8>, stamp_pdf: Vec<u8>) -> Result<Vec<u8>, PdfError> {
+    let mut fpdi = Fpdi::new(Orientation::Portrait, Unit::Mm, PageSize::A4);
+    fpdi.set_source_bytes(base_pdf)?;
+    let base = fpdi.import_page(1)?;
+    fpdi.set_source_bytes(stamp_pdf)?;
+    let stamp = fpdi.import_page(1)?;
+    fpdi.add_page(None, None, 0)?;
+    fpdi.use_template(&base, UseTemplateOptions::new())?;
+    fpdi.use_template(&stamp, UseTemplateOptions::new().at(10.0, 10.0).with_width(190.0))?;
+    fpdi.output()
+}
+"""
+
+[[example]]
+title = "Register PdfMergeServiceProvider in Laravel"
+text = "Discover PDF_MERGE_* environment bounds and bind PdfMergerService in the container."
+lang = "rust"
+code = """
+use laravel::Application;
+use laravel_rust_pdf_merge::PdfMergeServiceProvider;
+
+fn create_app() -> Application {
+    Application::configure()
+        .with_providers(|providers| {
+            providers.add(PdfMergeServiceProvider::new());
+        })
+        .create()
+}
+"""
