@@ -20,7 +20,7 @@ php = "8.5"
 "webklex/laravel-pdfmerger" = "1.3.2"
 
 [regenerate]
-setup = "install-php-extensions @composer >/dev/null"
+setup = "install-php-extensions gd @composer >/dev/null"
 command = "conformance/generate.sh"
 outputs = ["conformance/fixtures"]
 
