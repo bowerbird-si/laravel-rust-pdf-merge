@@ -9,9 +9,9 @@ use std::collections::{HashMap, HashSet};
 use crate::error::{PdfError, Result};
 use crate::filters::decode_stream_filters_counted;
 use crate::limits::ParserLimits;
-use crate::parser::php_int_prefix;
+use crate::parser::{php_int_prefix, php_number_prefix};
 use crate::tokenizer::{SliceTokenizer, StreamScanMemo, find_subslice, rfind_subslice};
-use crate::types::{PdfDictionary, PdfValue};
+use crate::types::{PdfDictionary, PdfStream, PdfValue};
 
 /// Location of an indirect object recorded in a cross-reference table or stream.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,6 +45,33 @@ pub struct CrossReference {
     /// Effective file header offset applied to uncompressed byte offsets (0 once the offsets turned
     /// out to be absolute).
     pub(crate) effective_header_offset: usize,
+}
+
+/// One cross-reference section as its reader found it.
+struct XrefSection {
+    trailer: PdfDictionary,
+    entries: Vec<(u32, XrefEntry)>,
+    /// The subsections of a table read in the fixed layout, as `(position, first object, count)`.
+    /// Its entries are decoded once it is known whether the section is the last one read, because
+    /// only then does PHP shift a faulty subsection header (`FixedReader::fixFaultySubSectionShift`).
+    fixed: Option<Vec<(usize, i64, i64)>>,
+}
+
+/// Why a cross-reference could not be read: PHP reads a section again with absolute offsets when
+/// the file header does not start at byte 0 and the failure has the code `INVALID_DATA`.
+enum XrefFailure {
+    InvalidData(PdfError),
+    Other(PdfError),
+}
+
+type XrefResult<T> = std::result::Result<T, XrefFailure>;
+
+impl From<XrefFailure> for PdfError {
+    fn from(failure: XrefFailure) -> Self {
+        match failure {
+            XrefFailure::InvalidData(error) | XrefFailure::Other(error) => error,
+        }
+    }
 }
 
 impl CrossReference {
@@ -93,141 +120,133 @@ impl CrossReference {
         scans: &StreamScanMemo,
         decoded_bytes: &mut u64,
     ) -> Result<Self> {
-        let start_offset = find_startxref(data, limits, scans)?;
+        let start_offset = find_startxref(data, limits, scans).map_err(PdfError::from)?;
         let mut effective_header_offset = file_header_offset;
 
-        let mut entries: HashMap<u32, XrefEntry> = HashMap::new();
         let mut visited_offsets: HashSet<usize> = HashSet::new();
         let mut read_xref_streams: HashSet<usize> = HashSet::new();
-        let mut primary_trailer: Option<PdfDictionary> = None;
-        let mut section_count: usize = 0;
+        let mut sections: Vec<XrefSection> = Vec::new();
+        let mut hybrid_entries: Vec<(u32, XrefEntry)> = Vec::new();
         let mut total_entries_seen: usize = 0;
-        // Start and result of the last search for a table's "trailer" keyword.
+        // Start and result of the last search of a table for its "trailer" keyword, and how many
+        // bytes all such searches covered together.
         let mut trailer_scan: Option<(usize, Option<usize>)> = None;
-        let mut pending_offsets: Vec<usize> = vec![start_offset];
+        let mut trailer_scan_bytes: usize = 0;
+        // Each search of a table for its "trailer" keyword covers that table once in a document
+        // that has one; a hostile one can make the searches cover the document many times over.
+        let trailer_scan_limit = data.len().saturating_mul(2).saturating_add(1 << 20);
+        let mut offset = Some(start_offset);
 
-        while let Some(offset) = pending_offsets.pop() {
-            if offset == 0 {
-                continue;
+        while let Some(section_offset) = offset {
+            // By comparing unsafely, PHP ignores faulty references to byte offset 0.
+            if section_offset == 0 {
+                break;
             }
-            if !visited_offsets.insert(offset) {
+            if !visited_offsets.insert(section_offset) {
                 return Err(PdfError::CycleDetected(
-                    "cross-reference /Prev chain contains a cycle".to_owned(),
+                    "cross-references include a cyclic structure".to_owned(),
                 ));
             }
-            section_count += 1;
-            if section_count > limits.max_xref_chain_depth {
+
+            let mut read = |header_offset: usize, trailer_scan: &mut Option<(usize, Option<usize>)>| {
+                read_xref_section(
+                    data,
+                    section_offset.saturating_add(header_offset),
+                    limits,
+                    &mut total_entries_seen,
+                    scans,
+                    decoded_bytes,
+                    trailer_scan,
+                    &mut trailer_scan_bytes,
+                )
+            };
+            let section = match read(effective_header_offset, &mut trailer_scan) {
+                Ok(section) => section,
+                // Sometimes the file header offset is part of the byte offsets, so let's retry by
+                // resetting it to zero.
+                Err(XrefFailure::InvalidData(_)) if effective_header_offset != 0 => {
+                    effective_header_offset = 0;
+                    read(0, &mut trailer_scan).map_err(PdfError::from)?
+                }
+                Err(failure) => return Err(failure.into()),
+            };
+            if trailer_scan_bytes > trailer_scan_limit {
                 return Err(PdfError::LimitExceeded(format!(
-                    "cross-reference chain depth exceeds maximum ({})",
-                    limits.max_xref_chain_depth
+                    "searching for the trailers of the cross-reference tables covered more than {trailer_scan_limit} bytes"
                 )));
             }
 
-            let target = offset.saturating_add(effective_header_offset);
-            let section = match read_xref_section(
-                data,
-                target,
-                limits,
-                &mut total_entries_seen,
-                scans,
-                decoded_bytes,
-                &mut trailer_scan,
-            ) {
-                Ok(section) => section,
-                // FPDI retries with the offsets read as absolute when the first read fails and
-                // the header does not start at byte 0.
-                Err(PdfError::CrossReference(_)) if effective_header_offset != 0 => {
-                    effective_header_offset = 0;
-                    read_xref_section(
-                        data,
-                        offset,
-                        limits,
-                        &mut total_entries_seen,
-                        scans,
-                        decoded_bytes,
-                        &mut trailer_scan,
-                    )?
-                }
-                Err(e) => return Err(e),
-            };
-
             check_encryption(&section.trailer)?;
-            merge_entries(&mut entries, section.entries);
-            if primary_trailer.is_none() {
-                primary_trailer = Some(section.trailer.clone());
-            }
 
-            // A hybrid-reference file names a cross-reference stream in /XRefStm.
+            // A hybrid-reference file names a cross-reference stream in /XRefStm. FPDI ignores
+            // that entry altogether: a stream that cannot be read, or is encrypted, adds nothing.
+            // Each stream is read once, whatever it points at.
             if let Some(stm_offset) = section
                 .trailer
                 .get("XRefStm")
-                .and_then(|v| v.as_i64().ok())
-                .filter(|&offset| offset > 0)
+                .and_then(|value| xref_position(value, data.len()).ok().flatten())
+                && read_xref_streams.insert(stm_offset)
+                && let Ok(stm_section) = read_xref_section(
+                    data,
+                    stm_offset.saturating_add(effective_header_offset),
+                    limits,
+                    &mut total_entries_seen,
+                    scans,
+                    decoded_bytes,
+                    &mut None,
+                    &mut trailer_scan_bytes,
+                )
             {
-                let stm_offset = stm_offset as usize;
-                // Each stream is read once, whatever it points at.
-                if read_xref_streams.insert(stm_offset) {
-                    let stm_target = stm_offset.saturating_add(effective_header_offset);
-                    match read_xref_section(
-                        data,
-                        stm_target,
-                        limits,
-                        &mut total_entries_seen,
-                        scans,
-                        decoded_bytes,
-                        &mut None,
-                    ) {
-                        Ok(stm_section) => {
-                            check_encryption(&stm_section.trailer)?;
-                            merge_entries(&mut entries, stm_section.entries);
-                        }
-                        Err(PdfError::Encrypted) => return Err(PdfError::Encrypted),
-                        // FPDI ignores /XRefStm altogether: a stream that cannot be read adds nothing.
-                        Err(_) => {}
-                    }
-                }
+                hybrid_entries.extend(stm_section.entries.iter().rev().cloned());
             }
 
-            // Follow /Prev
-            if let Some(prev_val) = section.trailer.get("Prev") {
-                let prev_i64 = prev_val
-                    .as_i64()
-                    .map_err(|_| PdfError::CrossReference("invalid /Prev offset in trailer".to_owned()))?;
-                if prev_i64 < 0 {
-                    return Err(PdfError::CrossReference(format!(
-                        "negative /Prev offset: {prev_i64}"
-                    )));
-                }
-                if let Ok(prev_usize) = usize::try_from(prev_i64)
-                    && prev_usize > 0
-                {
-                    pending_offsets.push(prev_usize);
-                }
-            }
+            offset = match section.trailer.get("Prev") {
+                Some(value) => xref_position(value, data.len())?,
+                None => None,
+            };
+            sections.push(section);
         }
 
-        let trailer =
-            primary_trailer.ok_or_else(|| PdfError::CrossReference("no cross-reference found".to_owned()))?;
+        // Decode the tables read in the fixed layout. PHP shifts a faulty subsection header of
+        // the last table only.
+        let last = sections.len().checked_sub(1);
+        for (index, section) in sections.iter_mut().enumerate() {
+            let Some(subsections) = section.fixed.take() else {
+                continue;
+            };
+            let mut subsections = subsections;
+            if Some(index) == last
+                && let [(base, start_object, _)] = subsections[..]
+                && start_object == 1
+                && subsection_entry_is_free(data, base)
+            {
+                subsections[0].1 = 0;
+            }
+            section.entries = fixed_table_entries(data, &subsections, limits, &mut total_entries_seen)?;
+        }
+
+        // Within a section a later entry for an object wins; a section comes before the hybrid
+        // stream it names.
+        let mut entries: HashMap<u32, XrefEntry> = HashMap::new();
+        let all_entries = sections
+            .iter()
+            .flat_map(|section| section.entries.iter().rev())
+            .chain(hybrid_entries.iter());
+        for (obj_num, entry) in all_entries {
+            entries.entry(*obj_num).or_insert(*entry);
+        }
+
+        let trailer = sections
+            .first()
+            .map(|section| section.trailer.clone())
+            .ok_or_else(|| PdfError::CrossReference("no cross-reference found".to_owned()))?;
 
         Ok(Self {
             trailer,
-            section_count,
+            section_count: sections.len(),
             entries,
             effective_header_offset,
         })
-    }
-}
-
-struct XrefSection {
-    trailer: PdfDictionary,
-    /// List of `(object_number, entry)` for the in-use entries.
-    entries: Vec<(u32, XrefEntry)>,
-}
-
-/// Adds a section's entries: an object number keeps what a newer section gave it.
-fn merge_entries(entries: &mut HashMap<u32, XrefEntry>, section: Vec<(u32, XrefEntry)>) {
-    for (obj_num, entry) in section {
-        entries.entry(obj_num).or_insert(entry);
     }
 }
 
@@ -240,7 +259,37 @@ fn check_encryption(trailer: &PdfDictionary) -> Result<()> {
     Ok(())
 }
 
-fn find_startxref(data: &[u8], limits: &ParserLimits, scans: &StreamScanMemo) -> Result<usize> {
+/// The byte position a trailer entry such as `/Prev` names, as PHP passes it to `StreamReader::reset`:
+/// a number, truncated toward zero, and counted from the end of the document when it is negative.
+/// `None` is a reference to byte 0, which ends a `/Prev` chain.
+///
+/// PHP adds the header offset to the entry's value first. A boolean counts as 0 or 1, and text as
+/// the number it starts with; anything else, a number that is not finite included, stops PHP with
+/// a type error, which is an error here.
+fn xref_position(value: &PdfValue, data_len: usize) -> Result<Option<usize>> {
+    let number = match value {
+        PdfValue::Integer(n) => Some(*n as f64),
+        PdfValue::Real(v) if v.is_finite() => Some(*v),
+        PdfValue::Boolean(b) => Some(f64::from(u8::from(*b))),
+        PdfValue::Name(text) => php_number_prefix(text.as_bytes()),
+        PdfValue::LiteralString(text) => php_number_prefix(text),
+        PdfValue::HexString(text) => php_number_prefix(text.as_bytes()),
+        _ => None,
+    }
+    .ok_or_else(|| PdfError::CrossReference("invalid offset in cross-reference trailer".to_owned()))?;
+    let position = number.trunc();
+    let position = if position < 0.0 {
+        (data_len as f64 + position).max(0.0)
+    } else {
+        position
+    };
+    Ok(usize::try_from(position as i64)
+        .ok()
+        .filter(|&position| position != 0))
+}
+
+/// The startxref position near the end of the document (`CrossReference::findStartXref`).
+fn find_startxref(data: &[u8], limits: &ParserLimits, scans: &StreamScanMemo) -> XrefResult<usize> {
     let window_len = limits.trailer_search_length.min(data.len());
     let window_start = data.len() - window_len;
     let window = &data[window_start..];
@@ -251,22 +300,32 @@ fn find_startxref(data: &[u8], limits: &ParserLimits, scans: &StreamScanMemo) ->
         // FPDI also accepts the "startref" typo
         (p, 8)
     } else {
-        return Err(PdfError::CrossReference(
+        return Err(XrefFailure::Other(PdfError::CrossReference(
             "unable to find pointer to xref table (startxref)".to_owned(),
-        ));
+        )));
     };
 
+    let invalid_data = || {
+        XrefFailure::InvalidData(PdfError::CrossReference(
+            "invalid data after startxref keyword".to_owned(),
+        ))
+    };
     let mut tok = SliceTokenizer::new(data, window_start + rel_pos + kw_len, scans);
     let mut vc = 0;
     let val = tok
-        .read_value(limits, 0, &mut vc, &mut |_| Ok(None))?
-        .ok_or_else(|| PdfError::CrossReference("invalid data after startxref keyword".to_owned()))?;
-    let off = val
-        .as_i64()
-        .map_err(|_| PdfError::CrossReference("invalid numeric offset after startxref keyword".to_owned()))?;
-    usize::try_from(off).map_err(|_| PdfError::CrossReference(format!("invalid startxref offset: {off}")))
+        .read_value(limits, 0, &mut vc, &mut |_| Ok(None))
+        .map_err(XrefFailure::Other)?
+        .ok_or_else(invalid_data)?;
+    match xref_position(&val, data.len()) {
+        Ok(Some(position)) => Ok(position),
+        // PHP compares the startxref value unsafely with `false`: 0 ends the chain at once.
+        Ok(None) => Ok(0),
+        Err(_) => Err(invalid_data()),
+    }
 }
 
+/// Reads the cross-reference section at `offset` (`CrossReference::readXref` and
+/// `initReaderInstance` in PHP).
 #[allow(clippy::too_many_arguments)]
 fn read_xref_section(
     data: &[u8],
@@ -276,63 +335,67 @@ fn read_xref_section(
     scans: &StreamScanMemo,
     decoded_bytes: &mut u64,
     trailer_scan: &mut Option<(usize, Option<usize>)>,
-) -> Result<XrefSection> {
+    trailer_scan_bytes: &mut usize,
+) -> XrefResult<XrefSection> {
+    let incorrect_type = |what: &str| {
+        XrefFailure::InvalidData(PdfError::CrossReference(format!(
+            "the xref position points to an incorrect object type ({what})"
+        )))
+    };
+    // Beyond the end of the document PHP reads no value at all.
     if offset >= data.len() {
-        return Err(PdfError::CrossReference(format!(
-            "xref offset {offset} out of bounds (file length {})",
-            data.len()
-        )));
+        return Err(incorrect_type("nothing to read"));
     }
 
     let mut tok = SliceTokenizer::new(data, offset, scans);
     let mut vc = 0;
+    // PHP reads the length of a stream only when it uses the stream, so an indirect /Length
+    // is not resolved here either.
     let init = tok
-        .read_value(limits, 0, &mut vc, &mut |dict| {
-            // The /Length of a cross-reference stream is a direct integer.
-            match dict.get("Length") {
-                Some(PdfValue::Integer(n)) if *n >= 0 => Ok(usize::try_from(*n).ok()),
-                _ => Ok(None),
-            }
-        })?
-        .ok_or_else(|| PdfError::CrossReference("unexpected EOF at cross-reference offset".to_owned()))?;
+        .read_value(limits, 0, &mut vc, &mut |dict: &PdfDictionary| {
+            Ok(match dict.get("Length") {
+                Some(PdfValue::Integer(n)) if *n >= 0 => usize::try_from(*n).ok(),
+                _ => None,
+            })
+        })
+        .map_err(XrefFailure::Other)?
+        .ok_or_else(|| incorrect_type("nothing to read"))?;
 
     match &init {
-        PdfValue::Token(kw) if kw.as_str() == "xref" => {
+        PdfValue::Token(kw) if kw == "xref" => {
             let after_xref = tok.pos();
-            // FPDI falls back to reading the table line by line when the fixed 20-byte layout fails.
-            match read_fixed_xref_table(data, after_xref, limits, total_entries_seen, scans) {
+            // PHP falls back to reading the table line by line when the fixed 20-byte layout fails.
+            match read_fixed_xref_table(data, after_xref, limits, scans) {
                 Ok(section) => Ok(section),
-                Err(PdfError::LimitExceeded(msg)) => Err(PdfError::LimitExceeded(msg)),
-                Err(_) => read_line_xref_table(data, after_xref, limits, total_entries_seen, trailer_scan),
+                Err(_) => read_line_xref_table(
+                    data,
+                    after_xref,
+                    limits,
+                    total_entries_seen,
+                    trailer_scan,
+                    trailer_scan_bytes,
+                ),
             }
         }
         PdfValue::IndirectObject(obj) => {
-            let stream = match &obj.value {
+            let stream: &PdfStream = match &obj.value {
                 PdfValue::Stream(s) => s,
-                _ => {
-                    return Err(PdfError::CrossReference(
-                        "invalid object type at xref offset".to_owned(),
-                    ));
-                }
+                _ => return Err(incorrect_type("not a stream")),
             };
             let is_xref = matches!(stream.dict.get("Type"), Some(PdfValue::Name(n)) if n == "XRef");
             if !is_xref {
-                return Err(PdfError::CrossReference(
-                    "xref position does not point to /Type /XRef stream".to_owned(),
-                ));
+                return Err(incorrect_type("not a cross-reference stream"));
             }
-            check_encryption(&stream.dict)?;
-            parse_xref_stream(
-                &stream.dict,
-                &stream.data,
-                limits,
-                total_entries_seen,
-                decoded_bytes,
-            )
+            check_encryption(&stream.dict).map_err(XrefFailure::Other)?;
+            let raw = stream.raw().map_err(|_| {
+                XrefFailure::Other(PdfError::CrossReference(
+                    "cannot extract cross-reference stream".to_owned(),
+                ))
+            })?;
+            parse_xref_stream(&stream.dict, raw, limits, total_entries_seen, decoded_bytes)
+                .map_err(XrefFailure::Other)
         }
-        _ => Err(PdfError::CrossReference(
-            "xref position points to an unexpected PDF object type".to_owned(),
-        )),
+        _ => Err(incorrect_type("neither the xref keyword nor an object")),
     }
 }
 
@@ -367,27 +430,27 @@ fn sscanf_int(line: &[u8], at: &mut usize) -> Option<i64> {
     Some(if negative { -value } else { value })
 }
 
-/// Reads the table of a `xref` keyword laid out in fixed 20-byte entries (`FixedReader` in PHP).
+/// Reads a `xref` table laid out in fixed 20-byte entries (`FixedReader` in PHP), and its trailer.
 ///
-/// The subsection headers say how many entries follow. PHP reads the entries lazily, when an
-/// object is looked up, so a count larger than the table costs it nothing; here the entries that
-/// exist in the document are read at once and the count is only an upper bound.
+/// PHP reads the entries of a subsection only when an object is looked up, so a count far larger
+/// than the table costs it nothing. Here the subsection headers are collected now and the entries
+/// that exist in the document are read at once, with the count as an upper bound.
 fn read_fixed_xref_table(
     data: &[u8],
     start_pos: usize,
     limits: &ParserLimits,
-    total_entries_seen: &mut usize,
     scans: &StreamScanMemo,
-) -> Result<XrefSection> {
+) -> XrefResult<XrefSection> {
     let mut tok = SliceTokenizer::new(data, start_pos, scans);
     let mut subsections: Vec<(usize, i64, i64)> = Vec::new();
     let mut trailer_pos = start_pos;
-    let mut last_line_start = start_pos;
+    let mut last_line_start: Option<usize> = None;
+    let mut validity_checked = false;
 
     while let Some(line) = tok.read_line_max(20) {
         if find_subslice(line, b"trailer").is_some() {
-            tok.set_pos(last_line_start);
-            trailer_pos = last_line_start;
+            trailer_pos = last_line_start.unwrap_or(tok.pos());
+            tok.set_pos(trailer_pos);
             break;
         }
         // Lines that are not a subsection header are skipped.
@@ -395,39 +458,84 @@ fn read_fixed_xref_table(
             continue;
         };
         if start_object < 0 || entry_count < 0 {
-            return Err(PdfError::CrossReference(
+            return Err(XrefFailure::InvalidData(PdfError::CrossReference(
                 "invalid object number or entry count in xref subsection".to_owned(),
-            ));
+            )));
         }
         let entries_pos = tok.pos();
-        subsections.push((entries_pos, start_object, entry_count));
-        last_line_start = entries_pos.saturating_add((entry_count as usize).saturating_mul(20));
-        tok.set_pos(last_line_start);
+        if !validity_checked && entry_count > 0 {
+            // The first entry shows whether the entries are 20 bytes long ("0000000000 65535 f "
+            // followed by an end of line): 21 bytes, of which the first 20 have 18 after trimming.
+            match tok.read_bytes(21) {
+                Some(next_line)
+                    if php_trim(next_line).len() == 21 && php_trim(&next_line[..20]).len() == 18 => {}
+                Some(_) => {
+                    return Err(XrefFailure::Other(PdfError::CrossReference(
+                        "cross-reference entries are not 20 bytes long".to_owned(),
+                    )));
+                }
+                None => {
+                    return Err(XrefFailure::Other(PdfError::CrossReference(
+                        "cross-reference entries are larger than 20 bytes".to_owned(),
+                    )));
+                }
+            }
+            validity_checked = true;
+        }
+        match subsections
+            .iter_mut()
+            .find(|(position, _, _)| *position == entries_pos)
+        {
+            Some(entry) => *entry = (entries_pos, start_object, entry_count),
+            None => subsections.push((entries_pos, start_object, entry_count)),
+        }
+        let last = entries_pos.saturating_add((entry_count as usize).saturating_mul(20));
+        last_line_start = Some(last);
+        tok.set_pos(last);
+    }
+    if let Some(last) = last_line_start {
+        tok.set_pos(last);
     }
 
     if subsections.is_empty() {
-        return Err(PdfError::CrossReference(
-            "no entries found in fixed cross-reference table".to_owned(),
-        ));
+        return Err(XrefFailure::Other(PdfError::CrossReference(
+            "no entries found in cross-reference".to_owned(),
+        )));
     }
 
-    // Repair a faulty subsection shift (`1 N` where the first entry is the free object 0),
-    // as FixedReader::fixFaultySubSectionShift does.
-    if subsections.len() == 1 && subsections[0].1 == 1 && subsections[0].2 > 0 {
-        let (base, _, _) = subsections[0];
-        if let Some(entry) = data.get(base..base + 20)
-            && entry[17] == b'f'
-        {
-            subsections[0].1 = 0;
-        }
-    }
+    let trailer = parse_trailer_dict(data, trailer_pos, limits)?;
+    Ok(XrefSection {
+        trailer,
+        entries: Vec::new(),
+        fixed: Some(subsections),
+    })
+}
 
-    let mut entries = Vec::new();
+/// Whether the entry for the first object of a subsection is free or cannot be read.
+fn subsection_entry_is_free(data: &[u8], base: usize) -> bool {
+    match data.get(base..base + 20) {
+        Some(line) => line[17] == b'f',
+        None => true,
+    }
+}
+
+/// The in-use entries of a table read in the fixed layout.
+fn fixed_table_entries(
+    data: &[u8],
+    subsections: &[(usize, i64, i64)],
+    limits: &ParserLimits,
+    total_entries_seen: &mut usize,
+) -> Result<Vec<(u32, XrefEntry)>> {
+    let mut offsets: HashMap<u32, XrefEntry> = HashMap::new();
     for (base, start_object, entry_count) in subsections {
-        for i in 0..entry_count {
-            let at = (base as u64).saturating_add((i as u64) * 20);
-            let Ok(at) = usize::try_from(at) else { break };
-            let Some(line) = data.get(at..at + 20) else { break };
+        for i in 0..*entry_count {
+            let Some(at) = usize::try_from(*base as i128 + i128::from(i) * 20).ok() else {
+                break;
+            };
+            // Fewer than 20 bytes left: PHP finds no entry from here on.
+            let Some(line) = data.get(at..at + 20) else {
+                break;
+            };
             *total_entries_seen = total_entries_seen.saturating_add(1);
             if *total_entries_seen > limits.max_xref_entries {
                 return Err(PdfError::LimitExceeded(format!(
@@ -444,43 +552,54 @@ fn read_fixed_xref_table(
             };
             let offset_text = String::from_utf8_lossy(&line[0..10]).into_owned();
             let generation_text = String::from_utf8_lossy(&line[11..16]).into_owned();
-            let offset = usize::try_from(php_int_prefix(&offset_text)).unwrap_or(0);
-            let generation = u16::try_from(php_int_prefix(&generation_text)).unwrap_or(0);
-            entries.push((obj_num, XrefEntry::Uncompressed { offset, generation }));
+            offsets.insert(
+                obj_num,
+                XrefEntry::Uncompressed {
+                    offset: entry_offset(php_int_prefix(&offset_text), data.len()),
+                    generation: u16::try_from(php_int_prefix(&generation_text)).unwrap_or(0),
+                },
+            );
         }
     }
-
-    let trailer = parse_trailer_dict(data, trailer_pos, limits, scans)?;
-    Ok(XrefSection { trailer, entries })
+    Ok(offsets.into_iter().collect())
 }
 
-/// Reads a `xref` table line by line, for tables whose lines are not 20 bytes long (`LineReader` in PHP).
+/// The position an entry's offset field names: negative ones count from the end of the document.
+fn entry_offset(offset: i64, data_len: usize) -> usize {
+    usize::try_from(offset)
+        .unwrap_or_else(|_| data_len.saturating_add_signed(isize::try_from(offset).unwrap_or(isize::MIN)))
+}
+
+/// Reads a `xref` table line by line, for tables whose lines are not 20 bytes long (`LineReader`
+/// in PHP), and its trailer.
 fn read_line_xref_table(
     data: &[u8],
     start_pos: usize,
     limits: &ParserLimits,
     total_entries_seen: &mut usize,
     trailer_scan: &mut Option<(usize, Option<usize>)>,
-) -> Result<XrefSection> {
-    // The table ends at the next "trailer" keyword, wherever it is. A search covers everything
-    // from its start on, so a later one that starts later needs no scan (see StreamScanMemo).
-    let rel_trailer = match *trailer_scan {
-        Some((scanned_from, found)) if start_pos >= scanned_from => found,
-        _ => {
-            let found = find_subslice(&data[start_pos..], b"trailer").map(|at| start_pos + at);
-            *trailer_scan = Some((start_pos, found));
-            found
-        }
-    }
-    .ok_or_else(|| {
-        PdfError::CrossReference("unexpected end of cross-reference: 'trailer' keyword not found".to_owned())
+    trailer_scan_bytes: &mut usize,
+) -> XrefResult<XrefSection> {
+    // The table ends at the next "trailer" keyword, wherever it is.
+    let rel_trailer = find_trailer(data, start_pos, trailer_scan, trailer_scan_bytes).ok_or_else(|| {
+        XrefFailure::Other(PdfError::CrossReference(
+            "unexpected end of cross reference: \"trailer\" keyword not found".to_owned(),
+        ))
     })?;
 
     let xref_text = &data[start_pos..rel_trailer];
-    let mut current_obj: i64 = 0;
-    let mut entries = Vec::new();
+    // The line endings in the first 100 bytes decide how the table is split into lines.
+    let endings = line_endings(&xref_text[..xref_text.len().min(100)]);
+    if endings.is_empty() {
+        return Err(XrefFailure::Other(PdfError::CrossReference(
+            "no data found in cross-reference".to_owned(),
+        )));
+    }
+    let only_ending = (endings.len() == 1).then(|| endings[0]);
 
-    for line in split_lines(xref_text) {
+    let mut current_obj: i64 = 0;
+    let mut offsets: HashMap<u32, XrefEntry> = HashMap::new();
+    for line in split_lines(xref_text, only_ending) {
         let line = php_trim(line);
         if line.is_empty() {
             continue;
@@ -493,60 +612,93 @@ fn read_line_xref_table(
             [first, second, flag] if *flag == b"n" => {
                 *total_entries_seen = total_entries_seen.saturating_add(1);
                 if *total_entries_seen > limits.max_xref_entries {
-                    return Err(PdfError::LimitExceeded(format!(
+                    return Err(XrefFailure::Other(PdfError::LimitExceeded(format!(
                         "cross-reference entry count exceeds maximum ({})",
                         limits.max_xref_entries
-                    )));
+                    ))));
                 }
-                let offset = php_int_prefix(&text(first));
-                let generation = php_int_prefix(&text(second));
-                if let (Ok(obj_num), Ok(offset)) = (u32::try_from(current_obj), usize::try_from(offset)) {
-                    entries.push((
+                if let Ok(obj_num) = u32::try_from(current_obj) {
+                    offsets.insert(
                         obj_num,
                         XrefEntry::Uncompressed {
-                            offset,
-                            generation: u16::try_from(generation).unwrap_or(0),
+                            offset: entry_offset(php_int_prefix(&text(first)), data.len()),
+                            generation: u16::try_from(php_int_prefix(&text(second))).unwrap_or(0),
                         },
-                    ));
+                    );
                 }
                 current_obj = current_obj.saturating_add(1);
             }
             [_, _, flag] if *flag == b"f" => current_obj = current_obj.saturating_add(1),
             _ => {
-                return Err(PdfError::CrossReference(format!(
+                return Err(XrefFailure::Other(PdfError::CrossReference(format!(
                     "unexpected data in xref table: '{}'",
                     String::from_utf8_lossy(line)
-                )));
+                ))));
             }
         }
     }
 
-    let trailer = parse_trailer_dict(data, rel_trailer, limits, &StreamScanMemo::default())?;
-    Ok(XrefSection { trailer, entries })
+    let trailer = parse_trailer_dict(data, rel_trailer, limits)?;
+    Ok(XrefSection {
+        trailer,
+        entries: offsets.into_iter().collect(),
+        fixed: None,
+    })
 }
 
-/// Splits on CRLF, LF and CR, dropping empty lines.
-fn split_lines(text: &[u8]) -> impl Iterator<Item = &[u8]> {
+/// The kinds of line ending in `text`, in the order `preg_match_all("/(\r\n|\n|\r)/")` finds them.
+fn line_endings(text: &[u8]) -> Vec<&[u8]> {
+    let mut endings: Vec<&[u8]> = Vec::new();
+    let mut at = 0;
+    while at < text.len() {
+        let ending: &[u8] = match text[at] {
+            b'\r' if text.get(at + 1) == Some(&b'\n') => b"\r\n",
+            b'\r' => b"\r",
+            b'\n' => b"\n",
+            _ => {
+                at += 1;
+                continue;
+            }
+        };
+        if !endings.contains(&ending) {
+            endings.push(ending);
+        }
+        at += ending.len();
+    }
+    endings
+}
+
+/// Splits `text` into lines on every kind of line ending, dropping empty lines. With `only`, it
+/// splits on that sequence alone and keeps empty lines, as `explode()` does in PHP.
+fn split_lines<'a>(text: &'a [u8], only: Option<&'a [u8]>) -> Vec<&'a [u8]> {
     let mut lines: Vec<&[u8]> = Vec::new();
     let mut start = 0;
     let mut i = 0;
     while i < text.len() {
-        match text[i] {
-            b'\r' => {
-                lines.push(&text[start..i]);
-                i += usize::from(text.get(i + 1) == Some(&b'\n')) + 1;
-                start = i;
-            }
-            b'\n' => {
-                lines.push(&text[start..i]);
+        let ending_len = match only {
+            Some(ending) if text[i..].starts_with(ending) => ending.len(),
+            Some(_) => {
                 i += 1;
-                start = i;
+                continue;
             }
-            _ => i += 1,
-        }
+            None => match text[i] {
+                b'\r' => 1 + usize::from(text.get(i + 1) == Some(&b'\n')),
+                b'\n' => 1,
+                _ => {
+                    i += 1;
+                    continue;
+                }
+            },
+        };
+        lines.push(&text[start..i]);
+        i += ending_len;
+        start = i;
     }
     lines.push(&text[start..]);
-    lines.into_iter().filter(|line| !line.is_empty())
+    if only.is_none() {
+        lines.retain(|line| !line.is_empty());
+    }
+    lines
 }
 
 /// PHP's `trim()`.
@@ -560,30 +712,73 @@ fn php_trim(bytes: &[u8]) -> &[u8] {
     &bytes[start..end.max(start)]
 }
 
-fn parse_trailer_dict(
+/// Position of the first `trailer` in `data` at or after `start`.
+///
+/// A search covers everything from its start to the first hit or to the end of the document. A
+/// later search that starts at or after that start, and before its hit, needs no scan; one that
+/// starts earlier only scans what lies before it.
+fn find_trailer(
     data: &[u8],
-    pos: usize,
-    limits: &ParserLimits,
-    scans: &StreamScanMemo,
-) -> Result<PdfDictionary> {
-    let mut tok = SliceTokenizer::new(data, pos, scans);
-    let kw = tok
+    start: usize,
+    scan: &mut Option<(usize, Option<usize>)>,
+    scanned: &mut usize,
+) -> Option<usize> {
+    if let Some((from, found)) = *scan {
+        match found {
+            // Nothing lies between `from` and the hit, so a start in between needs no scan.
+            Some(hit) if start >= from && start <= hit => return Some(hit),
+            None if start >= from => return None,
+            None => {
+                let hit = find_subslice(&data[start..from], b"trailer").map(|at| start + at);
+                *scanned = scanned.saturating_add(from - start);
+                if hit.is_some() {
+                    *scan = Some((start, hit));
+                }
+                return hit;
+            }
+            Some(_) => {}
+        }
+    }
+    let found = find_subslice(&data[start..], b"trailer").map(|at| start + at);
+    *scanned = scanned.saturating_add(data.len() - start);
+    *scan = Some((start, found));
+    found
+}
+
+/// Reads the `trailer` keyword and the trailer dictionary (`AbstractReader::readTrailer` in PHP).
+fn parse_trailer_dict(data: &[u8], pos: usize, limits: &ParserLimits) -> XrefResult<PdfDictionary> {
+    let unexpected_end = |what: &str| {
+        XrefFailure::Other(PdfError::CrossReference(format!(
+            "unexpected end of cross reference: {what}"
+        )))
+    };
+    let scans = StreamScanMemo::default();
+    let mut tok = SliceTokenizer::new(data, pos, &scans);
+    let keyword = tok
         .next_token()
-        .ok_or_else(|| PdfError::CrossReference("unexpected EOF before trailer keyword".to_owned()))?;
-    if kw != "trailer" {
-        return Err(PdfError::CrossReference(format!(
-            "expected 'trailer' keyword, got '{kw}'"
+        .ok_or_else(|| unexpected_end("\"trailer\" keyword expected, got an invalid object type"))?;
+    if keyword != "trailer" {
+        if keyword.len() == 1
+            && matches!(
+                keyword.as_bytes()[0],
+                b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'{' | b'}' | b'/'
+            )
+        {
+            return Err(unexpected_end(
+                "\"trailer\" keyword expected, got an invalid object type",
+            ));
+        }
+        return Err(unexpected_end(&format!(
+            "\"trailer\" keyword expected, got: {keyword}"
         )));
     }
+
     let mut vc = 0;
-    let val = tok
-        .read_value(limits, 0, &mut vc, &mut |_| Ok(None))?
-        .ok_or_else(|| PdfError::CrossReference("unexpected EOF reading trailer dictionary".to_owned()))?;
-    match val {
-        PdfValue::Dictionary(d) => Ok(d),
-        _ => Err(PdfError::CrossReference(
-            "trailer must be a dictionary".to_owned(),
-        )),
+    match tok.read_value(limits, 0, &mut vc, &mut |_| Ok(None)) {
+        Ok(Some(PdfValue::Dictionary(trailer))) => Ok(trailer),
+        // A type error, the data ending inside the dictionary included.
+        Err(PdfError::Type(_)) | Ok(_) => Err(unexpected_end("trailer not found")),
+        Err(error) => Err(XrefFailure::Other(error)),
     }
 }
 
@@ -706,6 +901,7 @@ fn parse_xref_stream(
     Ok(XrefSection {
         trailer: dict.clone(),
         entries,
+        fixed: None,
     })
 }
 

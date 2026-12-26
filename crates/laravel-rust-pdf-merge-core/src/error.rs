@@ -46,6 +46,10 @@ pub enum PdfError {
     Reader(String),
 
     /// Cyclic reference detected in `/Prev`, `/Pages`, `/Parent`, `/ObjStm`, or indirect objects.
+    ///
+    /// FPDI reports a `/Prev` cycle as `CrossReferenceException::CYCLIC_STRUCTURE`, a reference
+    /// cycle as a `PdfParserException` and a page tree cycle as a `PdfReaderException`; this crate
+    /// reports all three as this variant.
     #[error("cyclic PDF structure detected: {0}")]
     CycleDetected(String),
 

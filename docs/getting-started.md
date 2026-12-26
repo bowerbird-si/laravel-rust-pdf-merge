@@ -84,7 +84,6 @@ fn create_app() -> Application {
 | `PDF_MERGE_MAX_INPUT_BYTES` | integer | `67108864` (64 MiB) | Maximum input PDF size in bytes |
 | `PDF_MERGE_MAX_DECOMPRESSED_BYTES` | integer | `33554432` (32 MiB) | Maximum decompressed bytes per stream |
 | `PDF_MERGE_MAX_NESTED_LEVEL` | integer | `20` | Maximum nesting depth for direct arrays and dictionaries |
-| `PDF_MERGE_MAX_XREF_DEPTH` | integer | `128` | Maximum `/Prev` cross-reference chain depth |
 | `PDF_MERGE_MAX_OBJECT_COUNT` | integer | `500000` | Maximum indirect objects parsed or copied per document |
 | `PDF_MERGE_MAX_PAGES` | integer | `100000` | Maximum pages accepted per source document |
 

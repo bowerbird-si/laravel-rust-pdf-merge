@@ -1,7 +1,7 @@
 //! Configurable security and resource limits for parsing untrusted PDF files.
 
 /// Bounds enforced when parsing untrusted PDF inputs to prevent memory exhaustion,
-/// decompression bombs, and cyclic or deeply nested recursion.
+/// decompression bombs, and unbounded work on cyclic or padded structures.
 ///
 /// `max_nested_object_level`, `max_nested_objects_count` and `trailer_search_length` match
 /// `setasign/fpdi` v2.6.12 (`$maxNestedObjectLevel = 20`, `$maxNestedObjectsCount = 50_000`,
@@ -21,23 +21,15 @@ pub struct ParserLimits {
     pub max_nested_object_level: usize,
     /// Maximum values and keys read inside one indirect object (`PdfParser::$maxNestedObjectsCount`, default: 50_000).
     pub max_nested_objects_count: usize,
-    /// Maximum chain depth when resolving indirect object references (default: 64).
-    pub max_indirect_ref_depth: usize,
-    /// Maximum number of cross-reference sections followed via `/Prev` (default: 128).
-    pub max_xref_chain_depth: usize,
     /// Maximum cross-reference entries read from all sections together (default: 500_000).
     pub max_xref_entries: usize,
     /// Maximum indirect objects parsed or copied per document (default: 500_000).
     pub max_object_count: usize,
-    /// Maximum objects in one `/Type /ObjStm` object stream (default: 10_000).
+    /// Maximum objects in one `/Type /ObjStm` object stream (default: 10,000).
     pub max_object_stream_objects: usize,
-    /// Maximum filters applied to one stream (default: 8).
-    pub max_filter_chain_length: usize,
     /// Maximum bytes of one written document: its imported page streams, templates and output (default: 256 MiB).
     pub max_output_bytes: usize,
-    /// Maximum depth when walking `/Pages` or `/Parent` trees (default: 128).
-    pub max_page_tree_depth: usize,
-    /// Maximum pages allowed in a single document (default: 100_000).
+    /// Maximum pages found in one document's page tree (default: 100,000).
     pub max_pages: usize,
     /// Trailing window size in bytes searched for `startxref` (`CrossReference::$trailerSearchLength`, default: 5500).
     pub trailer_search_length: usize,
@@ -51,14 +43,10 @@ impl Default for ParserLimits {
             max_total_decompressed_bytes: 128 * 1024 * 1024,
             max_nested_object_level: 20,
             max_nested_objects_count: 50_000,
-            max_indirect_ref_depth: 64,
-            max_xref_chain_depth: 128,
             max_xref_entries: 500_000,
             max_object_count: 500_000,
             max_object_stream_objects: 10_000,
-            max_filter_chain_length: 8,
             max_output_bytes: 256 * 1024 * 1024,
-            max_page_tree_depth: 128,
             max_pages: 100_000,
             trailer_search_length: 5500,
         }
@@ -107,20 +95,6 @@ impl ParserLimits {
         self
     }
 
-    /// Sets the maximum indirect reference chain depth.
-    #[must_use]
-    pub const fn with_max_indirect_ref_depth(mut self, depth: usize) -> Self {
-        self.max_indirect_ref_depth = depth;
-        self
-    }
-
-    /// Sets the maximum `/Prev` cross-reference chain depth.
-    #[must_use]
-    pub const fn with_max_xref_chain_depth(mut self, depth: usize) -> Self {
-        self.max_xref_chain_depth = depth;
-        self
-    }
-
     /// Sets the maximum total cross-reference entries read.
     #[must_use]
     pub const fn with_max_xref_entries(mut self, count: usize) -> Self {
@@ -142,24 +116,10 @@ impl ParserLimits {
         self
     }
 
-    /// Sets the maximum number of filters applied to one stream.
-    #[must_use]
-    pub const fn with_max_filter_chain_length(mut self, length: usize) -> Self {
-        self.max_filter_chain_length = length;
-        self
-    }
-
     /// Sets the maximum size in bytes of one written document.
     #[must_use]
     pub const fn with_max_output_bytes(mut self, bytes: usize) -> Self {
         self.max_output_bytes = bytes;
-        self
-    }
-
-    /// Sets the maximum `/Pages` / `/Parent` traversal depth.
-    #[must_use]
-    pub const fn with_max_page_tree_depth(mut self, depth: usize) -> Self {
-        self.max_page_tree_depth = depth;
         self
     }
 

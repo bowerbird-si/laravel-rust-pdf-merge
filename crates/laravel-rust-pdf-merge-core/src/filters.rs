@@ -5,7 +5,7 @@
 
 use std::io::Read;
 
-use flate2::read::{DeflateDecoder, GzDecoder, ZlibDecoder};
+use flate2::read::{DeflateDecoder, ZlibDecoder};
 
 use crate::error::{PdfError, Result};
 use crate::limits::ParserLimits;
@@ -26,18 +26,17 @@ pub fn decode_flate(data: &[u8], max_bytes: usize) -> Result<Vec<u8>> {
         Err(_) => {}
     }
 
-    // Fallback 1: CRC32-wrapped stream (matching FPDI's gzip header prepending fallback)
-    let mut gz_wrapped = Vec::with_capacity(8 + data.len());
-    gz_wrapped.extend_from_slice(b"\x1f\x8b\x08\x00\x00\x00\x00\x00");
-    gz_wrapped.extend_from_slice(data);
-    match read_bounded(GzDecoder::new(gz_wrapped.as_slice()), max_bytes) {
-        Ok(out) if !out.is_empty() => return Ok(out),
-        Err(PdfError::LimitExceeded(msg)) => return Err(PdfError::LimitExceeded(msg)),
-        _ => {}
-    }
-
-    // Fallback 2: strip 2-byte zlib header and inflate raw deflate stream (matching FPDI)
+    // Fallback 1: FPDI puts a gzip header in front of the data. Its last two bytes are the zlib
+    // header of the data, so what follows is read as a deflate stream, and whatever was decoded
+    // before an error is kept: a stream without its checksum yields its content this way.
     if data.len() > 2 {
+        match read_partial(DeflateDecoder::new(&data[2..]), max_bytes) {
+            Ok(out) if !out.is_empty() => return Ok(out),
+            Err(PdfError::LimitExceeded(msg)) => return Err(PdfError::LimitExceeded(msg)),
+            _ => {}
+        }
+
+        // Fallback 2: the same deflate stream, this time complete (matching FPDI's `gzinflate`).
         match read_bounded(DeflateDecoder::new(&data[2..]), max_bytes) {
             Ok(out) => return Ok(out),
             Err(PdfError::LimitExceeded(msg)) => return Err(PdfError::LimitExceeded(msg)),
@@ -48,6 +47,24 @@ pub fn decode_flate(data: &[u8], max_bytes: usize) -> Result<Vec<u8>> {
     Err(PdfError::Filter(
         "error while decompressing FlateDecode stream".to_owned(),
     ))
+}
+
+/// Reads what the decoder gives before it fails or runs out of input; only the size limit is an error.
+fn read_partial<R: Read>(mut reader: R, max_bytes: usize) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut buf = [0u8; 16 * 1024];
+    while let Ok(n) = reader.read(&mut buf) {
+        if n == 0 {
+            break;
+        }
+        if out.len().saturating_add(n) > max_bytes {
+            return Err(PdfError::LimitExceeded(format!(
+                "decompressed stream exceeds maximum size of {max_bytes} bytes"
+            )));
+        }
+        out.extend_from_slice(&buf[..n]);
+    }
+    Ok(out)
 }
 
 fn read_bounded<R: Read>(reader: R, max_bytes: usize) -> Result<Vec<u8>> {
@@ -520,21 +537,25 @@ fn paeth_predictor(a: u8, b: u8, c: u8) -> u8 {
 /// Applies every filter declared in `dict` (`/Filter` and `/DecodeParms`) to `raw_data`
 /// (`PdfStream::getUnfilteredStream`).
 ///
-/// Charges what the filters produce to `decoded_bytes`, the count a parser keeps of everything it
-/// decoded in one document against [`ParserLimits::max_total_decompressed_bytes`].
+/// As in PHP, an indirect reference is neither resolved for `/Filter` nor for `/DecodeParms`:
+/// such an entry is skipped. Charges what the filters produce to `decoded_bytes`, the count a
+/// parser keeps of everything it decoded in one document against
+/// [`ParserLimits::max_total_decompressed_bytes`].
 pub(crate) fn decode_stream_filters_counted(
     raw_data: &[u8],
     dict: &PdfDictionary,
     limits: &ParserLimits,
     decoded_bytes: &mut u64,
 ) -> Result<Vec<u8>> {
-    let filters: Vec<String> = match dict.get("Filter") {
+    // The filters by position: FPDI skips an entry that is no name, but counts it when it
+    // pairs the filters with their /DecodeParms.
+    let filters: Vec<Option<&str>> = match dict.get("Filter") {
         None | Some(PdfValue::Null) => return Ok(raw_data.to_vec()),
-        Some(PdfValue::Name(name)) => vec![name.clone()],
+        Some(PdfValue::Name(name)) => vec![Some(name.as_str())],
         Some(PdfValue::Array(arr)) => arr
             .iter()
-            .filter_map(|v| match v {
-                PdfValue::Name(n) => Some(n.clone()),
+            .map(|v| match v {
+                PdfValue::Name(n) => Some(n.as_str()),
                 _ => None,
             })
             .collect(),
@@ -543,13 +564,6 @@ pub(crate) fn decode_stream_filters_counted(
 
     if filters.is_empty() {
         return Ok(raw_data.to_vec());
-    }
-    if filters.len() > limits.max_filter_chain_length {
-        return Err(PdfError::LimitExceeded(format!(
-            "stream filter chain ({}) exceeds maximum ({})",
-            filters.len(),
-            limits.max_filter_chain_length
-        )));
     }
 
     let decode_parms: Vec<Option<&PdfDictionary>> = match dict.get("DecodeParms") {
@@ -568,10 +582,13 @@ pub(crate) fn decode_stream_filters_counted(
     // The first filter reads `raw_data`; each later one the output of the one before.
     let mut current: Option<Vec<u8>> = None;
     for (idx, filter) in filters.iter().enumerate() {
+        let Some(filter) = filter else {
+            continue;
+        };
         let parm = decode_parms.get(idx).copied().flatten();
         let input = current.as_deref().unwrap_or(raw_data);
         let mut next: Option<Vec<u8>> = None;
-        match filter.as_str() {
+        match *filter {
             "FlateDecode" | "Fl" => {
                 let mut decoded = decode_flate(input, limits.max_decompressed_stream_bytes)?;
                 if let Some(p) = parm
@@ -603,15 +620,16 @@ pub(crate) fn decode_stream_filters_counted(
                 next = Some(decode_ascii_hex(input, limits.max_decompressed_stream_bytes)?);
             }
             "Crypt" => {
-                if let Some(p) = parm
-                    && let Some(PdfValue::Name(name)) = p.get("Name")
-                    && name != "Identity"
+                // As FPDI 2.6.12 handles it: the data is left as it is unless the filter is
+                // "Identity", which it reports as unsupported.
+                if parm
+                    .and_then(|p| p.get("Name"))
+                    .is_some_and(|name| matches!(name, PdfValue::Name(name) if name == "Identity"))
                 {
-                    return Err(PdfError::UnsupportedFilter(format!(
-                        "Crypt filter with /Name /{name}"
-                    )));
+                    return Err(PdfError::UnsupportedFilter(
+                        "Crypt filter \"Identity\" is not implemented".to_owned(),
+                    ));
                 }
-                // The Identity crypt filter leaves the data as it is.
             }
             other => {
                 return Err(PdfError::UnsupportedFilter(other.to_owned()));

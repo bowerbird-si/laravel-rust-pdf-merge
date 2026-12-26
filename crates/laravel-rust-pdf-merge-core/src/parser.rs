@@ -9,13 +9,17 @@ use std::rc::Rc;
 use crate::error::{PdfError, Result};
 use crate::filters::decode_stream_filters_counted;
 use crate::limits::ParserLimits;
-use crate::tokenizer::{SliceTokenizer, StreamScanMemo, find_subslice};
+use crate::tokenizer::{SliceTokenizer, StreamScanMemo, find_subslice, parse_pdf_number};
 use crate::types::{PdfDictionary, PdfIndirectObject, PdfStream, PdfValue, unescape_pdf_name};
 use crate::xref::{CrossReference, XrefEntry};
 
 /// Bytes searched for the `%PDF-` header: FPDI reads the document 100 bytes at a time, at most
 /// 1000 times, before it gives up.
 const HEADER_SCAN_BYTES: usize = 100_100;
+
+/// Deepest nesting [`PdfParser::flatten`] follows. Each level is an indirect object, or a
+/// container inside one; FPDI has no limit and runs out of stack on a long chain.
+const MAX_FLATTEN_DEPTH: usize = 512;
 
 /// Decoded contents of a PDF 1.5+ `/Type /ObjStm` compressed object stream.
 #[derive(Debug)]
@@ -37,14 +41,6 @@ pub(crate) enum Resolved<'a> {
 }
 
 impl<'a> Resolved<'a> {
-    /// The object that holds the result, when it is not part of the value the caller passed.
-    pub(crate) fn into_object(self) -> Option<Rc<PdfIndirectObject>> {
-        match self {
-            Self::Object(object) => Some(object),
-            Self::Borrowed(_) => None,
-        }
-    }
-
     /// The resolved value, with embedded `N G obj` wrappers taken off as `PdfType::resolve` does.
     pub(crate) fn value(&self) -> &PdfValue {
         let mut value = match self {
@@ -117,7 +113,7 @@ impl PdfParser {
     pub(crate) fn decode_stream(&self, stream: &PdfStream) -> Result<Vec<u8>> {
         let mut decoded_bytes = self.decoded_bytes.get();
         let result =
-            decode_stream_filters_counted(&stream.data, &stream.dict, &self.limits, &mut decoded_bytes);
+            decode_stream_filters_counted(stream.raw()?, &stream.dict, &self.limits, &mut decoded_bytes);
         self.decoded_bytes.set(decoded_bytes);
         result
     }
@@ -133,8 +129,9 @@ impl PdfParser {
             .ok_or_else(|| PdfError::Parser("unable to find PDF file header".to_owned()))?;
 
         let mut tok = SliceTokenizer::new(&self.data, offset, &self.stream_scans);
+        // PHP reads at most 1024 bytes of the header line.
         let line = tok
-            .read_line()
+            .read_line_max(1024)
             .map(|b| String::from_utf8_lossy(b).trim().to_owned())
             .unwrap_or_default();
 
@@ -162,7 +159,7 @@ impl PdfParser {
         Ok(parsed)
     }
 
-    /// Returns the PDF version as `(major, minor)` (`PdfParser::getPdfVersion`).
+    /// Returns the PDF version as `(major, minor)` (`PdfParser::getPdfVersion` in PHP).
     ///
     /// Honors the `/Version` entry in the document catalog if present.
     pub fn pdf_version(&self) -> Result<(u8, u8)> {
@@ -194,14 +191,11 @@ impl PdfParser {
     /// Returns the document catalog dictionary (`PdfParser::getCatalog` in PHP).
     pub fn catalog(&self) -> Result<PdfDictionary> {
         let xref = self.cross_reference()?;
-        let root_val = xref
-            .trailer()
-            .get("Root")
-            .ok_or_else(|| PdfError::CrossReference("missing /Root in trailer".to_owned()))?;
-        let resolved = self.resolve_node(root_val)?;
-        match resolved.value() {
+        // Without /Root there is only null to resolve, which is no dictionary either.
+        let root_val = xref.trailer().get("Root").unwrap_or(&PdfValue::Null);
+        match self.resolve_node(root_val)?.value() {
             PdfValue::Dictionary(d) => Ok(d.clone()),
-            _ => Err(PdfError::Type("catalog /Root must be a dictionary".to_owned())),
+            _ => Err(PdfError::Type("dictionary value expected".to_owned())),
         }
     }
 
@@ -215,33 +209,32 @@ impl PdfParser {
         if let Some(cached) = self.objects_cache.borrow().get(&object_number) {
             return Ok(Rc::clone(cached));
         }
-        self.get_indirect_object_guarded(object_number, &mut HashSet::new(), 0)
+        self.load_guarded(object_number, &mut HashSet::new(), false)
     }
 
-    fn get_indirect_object_guarded(
+    /// Reads an object, once per object number while it is being read.
+    ///
+    /// `active` holds the objects whose reading needs this one. With `for_length` the object is
+    /// read only to resolve the `/Length` of a stream: its own length is not resolved, so that
+    /// streams whose `/Length` points at other streams cannot nest these reads. PHP reads the
+    /// bytes of a stream only when they are used and never nests either.
+    fn load_guarded(
         &self,
         object_number: u32,
-        active_objects: &mut HashSet<u32>,
-        depth: usize,
+        active: &mut HashSet<u32>,
+        for_length: bool,
     ) -> Result<Rc<PdfIndirectObject>> {
         if let Some(cached) = self.objects_cache.borrow().get(&object_number) {
             return Ok(Rc::clone(cached));
         }
-
-        if depth > self.limits.max_indirect_ref_depth {
-            return Err(PdfError::LimitExceeded(format!(
-                "indirect object lookup depth exceeds maximum ({})",
-                self.limits.max_indirect_ref_depth
-            )));
-        }
-        if !active_objects.insert(object_number) {
+        if !active.insert(object_number) {
             return Err(PdfError::CycleDetected(format!(
                 "indirect object recursion detected ({object_number})"
             )));
         }
 
-        let result = self.load_indirect_object_inner(object_number, active_objects, depth);
-        active_objects.remove(&object_number);
+        let result = self.load_indirect_object_inner(object_number, active, for_length);
+        active.remove(&object_number);
 
         if let Ok(object) = &result {
             let count = self.objects_parsed_count.get().saturating_add(1);
@@ -263,32 +256,41 @@ impl PdfParser {
         &self,
         object_number: u32,
         active_objects: &mut HashSet<u32>,
-        depth: usize,
+        for_length: bool,
     ) -> Result<Rc<PdfIndirectObject>> {
         let xref = self.cross_reference()?;
         let entry = xref
             .get_entry(object_number)
             .ok_or_else(|| PdfError::CrossReference(format!("object (id:{object_number}) not found")))?;
+        let not_found = |reason: &str| {
+            PdfError::CrossReference(format!(
+                "object (id:{object_number}) not found at location ({reason})"
+            ))
+        };
 
         match entry {
             XrefEntry::Uncompressed { offset, .. } => {
                 let abs_offset = offset.saturating_add(xref.effective_header_offset);
                 if abs_offset >= self.data.len() {
-                    return Err(PdfError::CrossReference(format!(
-                        "object (id:{object_number}) offset {abs_offset} out of bounds"
-                    )));
+                    return Err(not_found(&offset.to_string()));
                 }
                 let mut tok = SliceTokenizer::new(&self.data, abs_offset, &self.stream_scans);
                 let mut vc = 0;
+                // FPDI turns a type error here, the data ending inside the object included, into
+                // "not found at location" (`CrossReference::getIndirectObject`).
                 let val = tok
                     .read_value(&self.limits, 0, &mut vc, &mut |dict| {
-                        self.resolve_stream_length(dict, active_objects, depth + 1)
+                        if for_length {
+                            Ok(None)
+                        } else {
+                            self.resolve_stream_length(dict, active_objects)
+                        }
+                    })
+                    .map_err(|e| match e {
+                        PdfError::Type(_) | PdfError::Parser(_) => not_found(&offset.to_string()),
+                        other => other,
                     })?
-                    .ok_or_else(|| {
-                        PdfError::CrossReference(format!(
-                            "object (id:{object_number}) not found at offset {offset}"
-                        ))
-                    })?;
+                    .ok_or_else(|| not_found(&offset.to_string()))?;
 
                 match val {
                     PdfValue::IndirectObject(obj) => {
@@ -300,38 +302,38 @@ impl PdfParser {
                         }
                         Ok(Rc::new(*obj))
                     }
-                    _ => Err(PdfError::CrossReference(format!(
-                        "object (id:{object_number}) not found at offset {offset}"
-                    ))),
+                    _ => Err(not_found(&offset.to_string())),
                 }
             }
             XrefEntry::Compressed { object_stream, index } => {
-                self.read_from_object_stream(object_number, object_stream, index, active_objects, depth)
+                self.read_from_object_stream(object_number, object_stream, index, active_objects)
             }
         }
     }
 
+    /// The length a stream's dictionary declares, as `PdfStream::getStream` resolves it (`None`
+    /// when it names none, so that the stream is taken to end at `endstream`).
     fn resolve_stream_length(
         &self,
         dict: &PdfDictionary,
         active_objects: &mut HashSet<u32>,
-        depth: usize,
     ) -> Result<Option<usize>> {
         let Some(len_val) = dict.get("Length") else {
             return Ok(None);
         };
+        let numeric = |value: &PdfValue| match value.as_i64() {
+            Ok(n) if n >= 0 => Ok(usize::try_from(n).ok()),
+            _ => Ok(None),
+        };
         match len_val {
+            // The reference leads to an object that is being read: a fresh read of it, as PHP
+            // does, ends at the stream keyword, so the result is the stream, which is no length.
+            PdfValue::IndirectRef(r) if active_objects.contains(&r.object_number) => Ok(None),
             PdfValue::IndirectRef(r) => {
-                let object = self.get_indirect_object_guarded(r.object_number, active_objects, depth)?;
-                match object.value.as_i64() {
-                    Ok(n) if n >= 0 => Ok(usize::try_from(n).ok()),
-                    _ => Ok(None),
-                }
+                let object = self.load_guarded(r.object_number, active_objects, true)?;
+                numeric(self.follow(&object.value, &mut HashSet::new())?.value())
             }
-            other => match other.as_i64() {
-                Ok(n) if n >= 0 => Ok(usize::try_from(n).ok()),
-                _ => Ok(None),
-            },
+            other => numeric(other),
         }
     }
 
@@ -341,9 +343,8 @@ impl PdfParser {
         obj_stm_num: u32,
         index: u32,
         active_objects: &mut HashSet<u32>,
-        depth: usize,
     ) -> Result<Rc<PdfIndirectObject>> {
-        let decoded = self.load_object_stream(obj_stm_num, active_objects, depth + 1)?;
+        let decoded = self.load_object_stream(obj_stm_num, active_objects)?;
 
         let idx = usize::try_from(index)
             .map_err(|_| PdfError::CrossReference(format!("invalid object stream index {index}")))?;
@@ -368,7 +369,9 @@ impl PdfParser {
                 ))
             })?;
 
-        let mut tok = SliceTokenizer::new(&decoded.data, start, &self.stream_scans);
+        // The memoized searches belong to the document; this buffer is another one.
+        let scans = StreamScanMemo::default();
+        let mut tok = SliceTokenizer::new(&decoded.data, start, &scans);
         let mut vc = 0;
         let val = tok
             .read_value(&self.limits, 0, &mut vc, &mut |_| Ok(None))?
@@ -386,7 +389,6 @@ impl PdfParser {
         &self,
         obj_stm_num: u32,
         active_objects: &mut HashSet<u32>,
-        depth: usize,
     ) -> Result<Rc<DecodedObjectStream>> {
         if let Some(cached) = self.obj_streams_cache.borrow().get(&obj_stm_num) {
             return Ok(Rc::clone(cached));
@@ -403,7 +405,7 @@ impl PdfParser {
             )));
         }
 
-        let object = self.get_indirect_object_guarded(obj_stm_num, active_objects, depth)?;
+        let object = self.load_guarded(obj_stm_num, active_objects, false)?;
         let stream = match &object.value {
             PdfValue::Stream(s) => s,
             _ => {
@@ -447,8 +449,10 @@ impl PdfParser {
             ));
         }
 
+        // The memoized searches belong to the document; this buffer is another one.
+        let scans = StreamScanMemo::default();
         // The header ends at /First; the objects follow it.
-        let mut header_tok = SliceTokenizer::new(&decoded_bytes[..first], 0, &self.stream_scans);
+        let mut header_tok = SliceTokenizer::new(&decoded_bytes[..first], 0, &scans);
         let mut index: Vec<(u32, usize)> = Vec::new();
         let mut vc = 0;
         for _ in 0..n {
@@ -478,58 +482,41 @@ impl PdfParser {
         Ok(decoded)
     }
 
-    /// Resolves indirect references and indirect objects recursively (`PdfType::resolve` in PHP).
-    ///
-    /// Detects cycles and enforces `ParserLimits::max_indirect_ref_depth`.
+    /// Resolves indirect references and indirect objects (`PdfType::resolve` in PHP).
     pub fn resolve(&self, value: &PdfValue) -> Result<PdfValue> {
         Ok(self.resolve_node(value)?.value().clone())
     }
 
     /// The same resolution, without copying the value.
     pub(crate) fn resolve_node<'v>(&self, value: &'v PdfValue) -> Result<Resolved<'v>> {
-        self.follow(value, &mut HashSet::new(), 0)
+        self.follow(value, &mut HashSet::new())
     }
 
-    /// Follows references one step at a time. A borrowed result refers into the object loaded at
-    /// this step, which the caller then returns as that object's owner.
-    fn follow<'a>(
-        &self,
-        value: &'a PdfValue,
-        visited: &mut HashSet<u32>,
-        depth: usize,
-    ) -> Result<Resolved<'a>> {
-        if depth > self.limits.max_indirect_ref_depth {
-            return Err(PdfError::LimitExceeded(format!(
-                "indirect reference resolution depth exceeds maximum ({})",
-                self.limits.max_indirect_ref_depth
-            )));
-        }
-
-        match value {
-            PdfValue::IndirectRef(r) => {
-                if !visited.insert(r.object_number) {
-                    return Err(PdfError::CycleDetected(format!(
-                        "indirect reference recursion detected ({})",
-                        r.object_number
-                    )));
+    /// Follows references one at a time, without nesting a call per reference. A borrowed result
+    /// refers into the value the caller passed; otherwise the object loaded last owns it.
+    ///
+    /// `visited` collects every object on the way, so that one call chain shares it with the next.
+    pub(crate) fn follow<'a>(&self, value: &'a PdfValue, visited: &mut HashSet<u32>) -> Result<Resolved<'a>> {
+        // The object loaded at the previous step, if there was one.
+        let mut owner: Option<Rc<PdfIndirectObject>> = None;
+        loop {
+            if let Some(object) = &owner {
+                match unwrap_embedded(&object.value, visited)? {
+                    PdfValue::IndirectRef(r) => {
+                        note_visited(visited, r.object_number)?;
+                        owner = Some(self.object_rc(r.object_number)?);
+                    }
+                    _ => return Ok(Resolved::Object(Rc::clone(object))),
                 }
-                let object = self.object_rc(r.object_number)?;
-                match self.follow(&object.value, visited, depth + 1)?.into_object() {
-                    Some(inner) => Ok(Resolved::Object(inner)),
-                    // A borrowed result points into `object`, which is returned as its owner.
-                    None => Ok(Resolved::Object(object)),
-                }
+                continue;
             }
-            PdfValue::IndirectObject(object) => {
-                if !visited.insert(object.object_number) {
-                    return Err(PdfError::CycleDetected(format!(
-                        "indirect reference recursion detected ({})",
-                        object.object_number
-                    )));
+            match unwrap_embedded(value, visited)? {
+                PdfValue::IndirectRef(r) => {
+                    note_visited(visited, r.object_number)?;
+                    owner = Some(self.object_rc(r.object_number)?);
                 }
-                self.follow(&object.value, visited, depth + 1)
+                other => return Ok(Resolved::Borrowed(other)),
             }
-            other => Ok(Resolved::Borrowed(other)),
         }
     }
 
@@ -549,8 +536,9 @@ impl PdfParser {
 
     /// Flattens indirect object references recursively into direct PDF values (`PdfType::flatten` in PHP).
     ///
-    /// Rejects streams (which cannot be represented as direct objects) and cyclic structures, and
-    /// visits at most `ParserLimits::max_nested_objects_count` values.
+    /// Rejects streams (which cannot be represented as direct objects) and cyclic structures. PHP
+    /// follows references without a limit and loops forever on a cycle; this visit stops after
+    /// [`ParserLimits::max_nested_objects_count`] values and `MAX_FLATTEN_DEPTH` levels.
     pub fn flatten(&self, value: &PdfValue) -> Result<PdfValue> {
         let mut visited = HashSet::new();
         self.flatten_guarded(value, &mut visited, 0, &mut 0)
@@ -570,10 +558,9 @@ impl PdfParser {
                 self.limits.max_nested_objects_count
             )));
         }
-        if depth > self.limits.max_nested_object_level {
+        if depth > MAX_FLATTEN_DEPTH {
             return Err(PdfError::LimitExceeded(format!(
-                "flatten nesting depth exceeds maximum ({})",
-                self.limits.max_nested_object_level
+                "flatten nesting depth exceeds maximum ({MAX_FLATTEN_DEPTH})"
             )));
         }
 
@@ -612,7 +599,7 @@ impl PdfParser {
         }
     }
 
-    /// Decodes a [`PdfStream`] by resolving its `/Filter` and `/DecodeParms` and applying all filters.
+    /// Decodes a [`PdfStream`] by applying the `/Filter` and `/DecodeParms` its dictionary names.
     pub fn unfilter_stream(&self, stream: &PdfStream) -> Result<Vec<u8>> {
         let mut decoded_bytes = self.decoded_bytes.get();
         let result = self.unfilter_stream_counted(stream, &mut decoded_bytes);
@@ -621,27 +608,28 @@ impl PdfParser {
     }
 
     fn unfilter_stream_counted(&self, stream: &PdfStream, decoded_bytes: &mut u64) -> Result<Vec<u8>> {
-        let mut resolved_dict = stream.dict.clone();
-        if let Some(f) = stream.dict.get("Filter") {
-            resolved_dict.insert("Filter", self.resolve(f)?);
-        }
-        if let Some(dp) = stream.dict.get("DecodeParms")
-            && let rdp = self.resolve(dp)?
-        {
-            let rdp = match rdp {
-                PdfValue::Array(items) => {
-                    let mut resolved_items = Vec::with_capacity(items.len());
-                    for item in items {
-                        resolved_items.push(self.resolve(&item)?);
-                    }
-                    PdfValue::Array(resolved_items)
-                }
-                other => other,
-            };
-            resolved_dict.insert("DecodeParms", rdp);
-        }
-        decode_stream_filters_counted(&stream.data, &resolved_dict, &self.limits, decoded_bytes)
+        // FPDI does not resolve /Filter and /DecodeParms: an indirect entry there is skipped.
+        decode_stream_filters_counted(stream.raw()?, &stream.dict, &self.limits, decoded_bytes)
     }
+}
+
+/// Takes the `N G obj` heads off a value and returns what they hold. Each head's number is
+/// remembered, as PHP remembers it, so that meeting it again is a cycle.
+fn unwrap_embedded<'v>(mut value: &'v PdfValue, visited: &mut HashSet<u32>) -> Result<&'v PdfValue> {
+    while let PdfValue::IndirectObject(inner) = value {
+        note_visited(visited, inner.object_number)?;
+        value = &inner.value;
+    }
+    Ok(value)
+}
+
+fn note_visited(visited: &mut HashSet<u32>, object_number: u32) -> Result<()> {
+    if !visited.insert(object_number) {
+        return Err(PdfError::CycleDetected(format!(
+            "indirect reference recursion detected ({object_number})"
+        )));
+    }
+    Ok(())
 }
 
 /// The `%PDF-N.M` pattern in a header line, as `preg_match('/%PDF-(\d)\.(\d)/')` finds it.
@@ -658,6 +646,27 @@ fn header_version(header: &str) -> Option<(u8, u8)> {
         from = at;
     }
     None
+}
+
+/// The number a text stands for when PHP adds 0 to it: the number it starts with, as an integer
+/// or a real; `None` when it starts with none, which makes PHP stop with a `TypeError`.
+pub(crate) fn php_number_prefix(text: &[u8]) -> Option<f64> {
+    let start = text
+        .iter()
+        .position(|b| !matches!(b, b' ' | b'\t' | b'\n' | b'\r' | 0x0B))?;
+    let text = &text[start..];
+    let end = text
+        .iter()
+        .position(|b| !matches!(b, b'0'..=b'9' | b'+' | b'-' | b'.' | b'e' | b'E'))
+        .unwrap_or(text.len());
+    // PHP stops at the first character that completes no number: "12abc" is 12 and "1e" is 1.
+    (1..=end).rev().find_map(
+        |len| match parse_pdf_number(std::str::from_utf8(&text[..len]).ok()?)? {
+            PdfValue::Integer(n) => Some(n as f64),
+            PdfValue::Real(v) => Some(v),
+            _ => None,
+        },
+    )
 }
 
 /// A number as PHP's `(int)` cast reads it: the leading integer part, or 0 when there is none.

@@ -1364,8 +1364,21 @@ fn build_imported_page_stream(
         {
             dict.insert("DecodeParms", dp.clone());
         }
-        dict.insert("Length", PdfValue::Integer(stream.data.len() as i64));
-        return Ok(PdfStream::new(dict, stream.data.to_vec()));
+        // PHP writes the resolved /Length into the copy. The stream itself is kept as it was
+        // read: one without `endstream` fails when it is written, as it does in PHP.
+        let length = match stream.dict.get("Length") {
+            Some(length) => match parser.resolve(length) {
+                Ok(length) => length,
+                Err(PdfError::LimitExceeded(msg)) => return Err(PdfError::LimitExceeded(msg)),
+                Err(_) => return empty(dict),
+            },
+            None => PdfValue::Null,
+        };
+        dict.insert("Length", length);
+        if stream.is_unextractable() {
+            return Ok(PdfStream::unextractable(dict));
+        }
+        return Ok(PdfStream::new(dict, stream.data.clone()));
     }
 
     // Several streams: decode and join them, compressed again when asked for
@@ -1512,7 +1525,7 @@ impl PdfOutputWriter {
         copy_queue: &mut Vec<u32>,
     ) -> Result<()> {
         self.write_pdf_dict(&stream.dict, object_map, copy_queue)?;
-        self.put_stream_bytes(&stream.data);
+        self.put_stream_bytes(stream.raw()?);
         Ok(())
     }
 

@@ -296,22 +296,53 @@ impl PdfIndirectObject {
 }
 
 /// A PDF stream consisting of a stream dictionary and raw (possibly filtered) bytes (`PdfStream`).
+///
+/// FPDI reads the bytes of a stream only when they are asked for, so an object whose `endstream`
+/// is missing is read like any other; the error comes when its bytes are requested ([`Self::raw`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct PdfStream {
     /// Stream dictionary containing `/Length`, optional `/Filter`, `/DecodeParms`, etc.
     pub dict: PdfDictionary,
     /// Raw stream bytes as stored between `stream` and `endstream`.
     pub data: Vec<u8>,
+    /// The document has no `endstream` for this stream, so `data` could not be read.
+    unextractable: bool,
 }
 
 impl PdfStream {
     /// Creates a new PDF stream from a dictionary and raw bytes.
     #[must_use]
     pub fn new(dict: PdfDictionary, data: Vec<u8>) -> Self {
-        Self { dict, data }
+        Self {
+            dict,
+            data,
+            unextractable: false,
+        }
     }
 
-    /// Returns the raw (encoded) stream bytes (`PdfStream::getStream`).
+    /// A stream whose bytes cannot be read because the document has no `endstream` for it.
+    pub(crate) fn unextractable(dict: PdfDictionary) -> Self {
+        Self {
+            dict,
+            data: Vec::new(),
+            unextractable: true,
+        }
+    }
+
+    /// Whether the document has no `endstream` for this stream, so its bytes cannot be read.
+    pub(crate) const fn is_unextractable(&self) -> bool {
+        self.unextractable
+    }
+
+    /// The raw stream bytes, or the error `PdfStream::getStream` raises in PHP.
+    pub(crate) fn raw(&self) -> Result<&[u8]> {
+        if self.unextractable {
+            return Err(PdfError::Type("cannot extract stream".to_owned()));
+        }
+        Ok(&self.data)
+    }
+
+    /// Returns the raw (encoded) stream bytes (`PdfStream::getStream`): empty when they could not be read.
     #[must_use]
     pub fn raw_bytes(&self) -> &[u8] {
         &self.data

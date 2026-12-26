@@ -307,40 +307,32 @@ pub(crate) fn entry_value(entry: &Entry) -> Result<&PdfValue> {
 pub(crate) fn dictionary_of(object: &Rc<PdfIndirectObject>) -> Result<&PdfDictionary> {
     match &object.value {
         PdfValue::Dictionary(dict) => Ok(dict),
-        _ => Err(PdfError::Type("page object must be a dictionary".to_owned())),
+        _ => Err(PdfError::Type("dictionary value expected".to_owned())),
     }
 }
 
-/// Takes `N G obj` wrappers off an object's value, as `PdfType::resolve` does.
-fn without_wrappers(object: Rc<PdfIndirectObject>) -> Rc<PdfIndirectObject> {
-    let mut object = object;
-    while let PdfValue::IndirectObject(inner) = &object.value {
-        object = Rc::new((**inner).clone());
-    }
-    object
+/// Whether a page tree node's `/Type` is `Pages`. PHP compares the entry itself with `"Pages"`,
+/// so an indirect `/Type` never matches.
+fn is_pages_node(dict: &PdfDictionary) -> bool {
+    matches!(dict.get("Type"), Some(PdfValue::Name(name)) if name == "Pages")
 }
 
-/// The object a page entry resolves to: itself, or the one a reference in it leads to
-/// (`PdfType::resolve($page, $parser)` in `PdfReader::getPage`).
+/// The object whose value a page's value resolves to (`PdfType::resolve($page->value, $parser)`
+/// in `Page::getPageDictionary`).
 fn resolved_page_object(parser: &PdfParser, object: Rc<PdfIndirectObject>) -> Result<Rc<PdfIndirectObject>> {
-    match &object.value {
-        PdfValue::IndirectRef(_) => match parser.resolve_node(&object.value)? {
-            Resolved::Object(target) => Ok(target),
-            Resolved::Borrowed(_) => Ok(object),
-        },
-        _ => Ok(object),
+    match parser.follow(&object.value, &mut HashSet::new())? {
+        Resolved::Object(target) => Ok(target),
+        // The value is part of `object` itself: the innermost of the `N G obj` heads around it.
+        Resolved::Borrowed(_) => Ok(innermost_object(object)),
     }
 }
 
-/// Whether a page tree node's `/Type` is `Pages` (`PdfReader::readPages` and `getPage` in PHP).
-fn is_pages_node(parser: &PdfParser, dict: &PdfDictionary) -> Result<bool> {
-    match dict.get("Type") {
-        None => Ok(false),
-        Some(value) => Ok(matches!(
-            parser.resolve_node(value)?.value(),
-            PdfValue::Name(name) if name == "Pages"
-        )),
+fn innermost_object(object: Rc<PdfIndirectObject>) -> Rc<PdfIndirectObject> {
+    let mut current = object;
+    while let PdfValue::IndirectObject(inner) = &current.value {
+        current = Rc::new((**inner).clone());
     }
+    current
 }
 
 /// A page as `PdfReader::readPages` stored it: a reference taken as it is, or an object it read.
@@ -355,16 +347,17 @@ enum PageEntry {
 pub struct Page<'a> {
     parser: &'a PdfParser,
     page_object: Rc<PdfIndirectObject>,
-    /// The object whose value is the page dictionary: the page object, or the one a reference in it leads to.
+    /// The object whose value is the page dictionary: the page object, or the one its value
+    /// leads to.
     dictionary_object: RefCell<Option<Rc<PdfIndirectObject>>>,
-    /// Inherited entries by key, collected once by walking `/Parent`.
+    /// Inherited entries by key, looked for once along `/Parent`.
     inherited: RefCell<Option<HashMap<&'static str, Entry>>>,
 }
 
 impl<'a> Page<'a> {
     pub(crate) fn new(page_object: Rc<PdfIndirectObject>, parser: &'a PdfParser) -> Self {
         Self {
-            page_object: without_wrappers(page_object),
+            page_object,
             parser,
             dictionary_object: RefCell::new(None),
             inherited: RefCell::new(None),
@@ -410,8 +403,7 @@ impl<'a> Page<'a> {
     /// [`Self::attribute`] without copying the value.
     fn attribute_entry(&self, name: &str, inherited: bool) -> Result<Option<Entry>> {
         let object = self.dictionary_object()?;
-        let dict = dictionary_of(&object)?;
-        if let Some(index) = dict.position(name) {
+        if let Some(index) = dictionary_of(&object)?.position(name) {
             return Ok(Some((Rc::clone(&object), index)));
         }
         if !inherited {
@@ -421,8 +413,12 @@ impl<'a> Page<'a> {
             return Ok(None);
         };
         if self.inherited.borrow().is_none() {
-            let found = self.collect_inherited(&object, dict)?;
+            // PHP looks for the inherited keys once. When that fails, a later lookup finds
+            // none of them either.
+            let mut found = HashMap::new();
+            let result = self.collect_inherited(&object, &mut found);
             *self.inherited.borrow_mut() = Some(found);
+            result?;
         }
         Ok(self
             .inherited
@@ -435,63 +431,40 @@ impl<'a> Page<'a> {
     fn collect_inherited(
         &self,
         page: &Rc<PdfIndirectObject>,
-        dict: &PdfDictionary,
-    ) -> Result<HashMap<&'static str, Entry>> {
-        let mut missing: Vec<&'static str> = INHERITED_KEYS
-            .iter()
-            .copied()
-            .filter(|key| !dict.contains_key(key))
-            .collect();
-        let mut found: HashMap<&'static str, Entry> = HashMap::new();
-        if missing.is_empty() {
-            return Ok(found);
-        }
-
-        let mut visited: HashSet<u32> = HashSet::new();
-        visited.insert(page.object_number);
+        found: &mut HashMap<&'static str, Entry>,
+    ) -> Result<()> {
+        let mut missing: Vec<&'static str> = INHERITED_KEYS.to_vec();
+        // Every object met on the way is remembered, as PHP remembers it, so that a cycle is an error.
+        let mut visited: HashSet<u32> = HashSet::from([page.object_number]);
+        // The object whose dictionary is looked at.
         let mut current = Rc::clone(page);
-        let mut depth = 0;
-        while let Some(parent_ref) = dictionary_of(&current)?.get("Parent") {
-            depth += 1;
-            if depth > self.parser.limits().max_page_tree_depth {
-                return Err(PdfError::LimitExceeded(format!(
-                    "page /Parent chain exceeds maximum depth ({})",
-                    self.parser.limits().max_page_tree_depth
-                )));
-            }
-            if let PdfValue::IndirectRef(r) = parent_ref
-                && !visited.insert(r.object_number)
-            {
-                return Err(PdfError::CycleDetected(format!(
-                    "cyclic /Parent reference ({})",
-                    r.object_number
-                )));
-            }
-            let resolved = self.parser.resolve_node(parent_ref)?;
-            let PdfValue::Dictionary(parent_dict) = resolved.value() else {
-                break;
-            };
-            let mut found_here: Vec<(&'static str, usize)> = Vec::new();
+        loop {
+            let dict = dictionary_of(&current)?;
             for key in &missing {
-                if let Some(index) = parent_dict.position(key) {
-                    found_here.push((key, index));
+                if let Some(index) = dict.position(key) {
+                    found.insert(key, (Rc::clone(&current), index));
                 }
             }
-            let parent = match resolved {
-                Resolved::Object(object) => object,
-                // A parent written inline is part of the object read before.
-                Resolved::Borrowed(_) => Rc::clone(&current),
-            };
-            for (key, index) in found_here {
-                found.insert(key, (Rc::clone(&parent), index));
-            }
             missing.retain(|key| !found.contains_key(key));
+            let Some(reference) = dict.get("Parent") else {
+                break;
+            };
             if missing.is_empty() {
                 break;
             }
+            let resolved = self.parser.follow(reference, &mut visited)?;
+            let parent = match resolved {
+                Resolved::Object(object) => object,
+                // A parent written inline is taken as a node of its own.
+                Resolved::Borrowed(PdfValue::Dictionary(inline)) => {
+                    Rc::new(PdfIndirectObject::new(0, 0, PdfValue::Dictionary(inline.clone())))
+                }
+                // A parent that is no dictionary ends the walk.
+                Resolved::Borrowed(_) => break,
+            };
             current = parent;
         }
-        Ok(found)
+        Ok(())
     }
 
     /// Returns the page rotation normalized to `0..360` degrees (`Page::getRotation`).
@@ -595,7 +568,7 @@ impl<'a> Page<'a> {
                 Ok(combined)
             }
             _ => Err(PdfError::Reader(
-                "page /Contents must be an array or stream".to_owned(),
+                "array or stream expected for /Contents".to_owned(),
             )),
         }
     }
@@ -615,14 +588,9 @@ impl<'a> Page<'a> {
             None => return Ok(Vec::new()),
         };
 
-        let Some(bbox) = self.boundary(box_kind, true)? else {
-            return Ok(Vec::new());
-        };
-        let rotation = self.rotation()?;
-
         let mut links = Vec::new();
         for entry in &entries {
-            if let Some(link) = self.external_link(entry, &bbox, rotation) {
+            if let Some(link) = self.external_link(entry, box_kind) {
                 links.push(link);
             }
         }
@@ -630,7 +598,7 @@ impl<'a> Page<'a> {
     }
 
     /// One link annotation, or `None` when it is no URI link or cannot be read.
-    fn external_link(&self, entry: &PdfValue, bbox: &Rectangle, rotation: i32) -> Option<ExternalLink> {
+    fn external_link(&self, entry: &PdfValue, box_kind: PageBoundary) -> Option<ExternalLink> {
         let parser = self.parser;
         let annotation = parser.resolve_node(entry).ok()?;
         let PdfValue::Dictionary(annot) = annotation.value() else {
@@ -648,8 +616,9 @@ impl<'a> Page<'a> {
             return None;
         }
         // A link with a destination is an internal link.
-        if let Some(dest) = annot.get("Dest")
-            && !resolve_opt(parser, dest)?.value().is_null()
+        if annot
+            .get("Dest")
+            .is_some_and(|dest| resolve_opt(parser, dest).is_none_or(|resolved| !resolved.value().is_null()))
         {
             return None;
         }
@@ -679,6 +648,9 @@ impl<'a> Page<'a> {
             return None;
         }
 
+        let bbox = self.boundary(box_kind, true).ok()??;
+        let rotation = self.rotation().ok()?;
+
         let mut gs = GraphicsState::new();
         gs.translate(-bbox.llx(), -bbox.lly());
         gs.rotate(bbox.llx(), bbox.lly(), -(rotation as f64));
@@ -699,16 +671,15 @@ impl<'a> Page<'a> {
         let (urx, ury) = gs.to_user_space(rect.urx(), rect.ury());
         let normalized_rect = Rectangle::new(llx, lly, urx, ury);
 
-        // Quad points come in quads of four points; one value that is not a number drops the link.
+        // Quad points come in groups of eight. Any other number leaves the link without them,
+        // and one value that is not a number drops the link.
         let mut normalized_quad_points = Vec::new();
-        if let Some(quad_points) = annot.get("QuadPoints") {
-            let quad_points = resolve_opt(parser, quad_points)?;
-            let PdfValue::Array(qp_arr) = quad_points.value() else {
-                return None;
-            };
-            if qp_arr.len() % 8 != 0 {
-                return None;
-            }
+        if let Some(quad_points) = annot
+            .get("QuadPoints")
+            .and_then(|value| resolve_opt(parser, value))
+            && let PdfValue::Array(qp_arr) = quad_points.value()
+            && qp_arr.len().is_multiple_of(8)
+        {
             for pair in qp_arr.as_chunks::<2>().0 {
                 let x = resolve_opt(parser, &pair[0])?.value().as_f64().ok()?;
                 let y = resolve_opt(parser, &pair[1])?.value().as_f64().ok()?;
@@ -769,6 +740,28 @@ fn php_hex2bin(hex: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// The kids of a page tree node and whether PHP treats the node as a leaf: with the leaf
+/// shortcut on, a node whose `/Count` is an integer equal to the number of its kids.
+fn node_kids(parser: &PdfParser, dict: &PdfDictionary, leaf_shortcut: bool) -> Result<(Vec<PdfValue>, bool)> {
+    let array_expected = || PdfError::Type("array value expected".to_owned());
+    let kids = match dict.get("Kids") {
+        Some(kids) => parser.resolve_node(kids)?,
+        None => return Err(array_expected()),
+    };
+    let PdfValue::Array(items) = kids.value() else {
+        return Err(array_expected());
+    };
+    let count = dict
+        .get("Count")
+        .map(|count| parser.resolve_node(count))
+        .transpose()?;
+    let is_leaf = leaf_shortcut
+        && count.as_ref().is_some_and(
+            |count| matches!(count.value(), PdfValue::Integer(n) if usize::try_from(*n) == Ok(items.len())),
+        );
+    Ok((items.to_vec(), is_leaf))
+}
+
 /// High-level PDF reader exposing PDF version, page count, and page objects (`PdfReader` in PHP).
 #[derive(Debug)]
 pub struct PdfReader {
@@ -813,10 +806,7 @@ impl PdfReader {
             .ok_or_else(|| PdfError::Type("dictionary value expected".to_owned()))?;
         match self.parser.resolve_node(pages_ref)? {
             Resolved::Object(object) => {
-                let PdfValue::Dictionary(dict) = &object.value else {
-                    return Err(PdfError::Type("dictionary value expected".to_owned()));
-                };
-                let dict = dict.clone();
+                let dict = dictionary_of(&object)?.clone();
                 Ok((Some(object.object_number), dict))
             }
             // A catalog with the page tree written inline has no object of its own.
@@ -827,7 +817,11 @@ impl PdfReader {
         }
     }
 
-    /// Returns the total page count declared in the document's `/Pages` tree (`PdfReader::getPageCount`).
+    /// Returns the page count the document's `/Pages` dictionary declares (`PdfReader::getPageCount`).
+    ///
+    /// FPDI returns the `/Count` value as it is, an integer or a real, and only compares page
+    /// numbers with it. A real keeps every page of the tree reachable unless it is below one;
+    /// that is what [`usize::MAX`] stands for here.
     pub fn page_count(&self) -> Result<usize> {
         if let Some(count) = *self.page_count.borrow() {
             return Ok(count);
@@ -836,14 +830,12 @@ impl PdfReader {
         let count = pages_dict
             .get("Count")
             .ok_or_else(|| PdfError::Type("numeric value expected".to_owned()))?;
-        let count = self.parser.resolve_node(count)?.value().as_i64()?;
-        let count = usize::try_from(count).unwrap_or(0);
-        if count > self.parser.limits().max_pages {
-            return Err(PdfError::LimitExceeded(format!(
-                "page count ({count}) exceeds maximum ({})",
-                self.parser.limits().max_pages
-            )));
-        }
+        let count = match self.parser.resolve_node(count)?.value() {
+            PdfValue::Integer(n) => usize::try_from(*n).unwrap_or(0),
+            PdfValue::Real(v) if *v < 1.0 => 0,
+            PdfValue::Real(_) => usize::MAX,
+            _ => return Err(PdfError::Type("numeric value expected".to_owned())),
+        };
         *self.page_count.borrow_mut() = Some(count);
         Ok(count)
     }
@@ -857,11 +849,11 @@ impl PdfReader {
             )));
         }
         self.read_all_pages()?;
-        let entry = {
+        let object = {
             let pages = self.pages.borrow();
             match pages.as_ref().and_then(|pages| pages.get(page_number - 1)) {
-                Some(PageEntry::Reference(number)) => PageEntry::Object(self.parser.object_rc(*number)?),
-                Some(PageEntry::Object(object)) => PageEntry::Object(Rc::clone(object)),
+                Some(PageEntry::Reference(number)) => self.parser.object_rc(*number)?,
+                Some(PageEntry::Object(object)) => Rc::clone(object),
                 None => {
                     return Err(PdfError::Reader(format!(
                         "page {page_number} not found in the page tree"
@@ -869,62 +861,57 @@ impl PdfReader {
                 }
             }
         };
-        let PageEntry::Object(object) = entry else {
-            return Err(PdfError::Reader(format!(
-                "page {page_number} not found in the page tree"
-            )));
-        };
         let object = self.page_below(object, page_number)?;
         Ok(Page::new(object, &self.parser))
     }
 
-    /// An entry of the page list may be a `/Pages` node: PHP then takes the first page below it
+    /// A page list entry may name a `/Pages` node: PHP then takes the first page below it, and
+    /// when a node on the way has no kids, it reads every page object in the tree instead
     /// (`PdfReader::getPage`).
     fn page_below(&self, entry: Rc<PdfIndirectObject>, page_number: usize) -> Result<Rc<PdfIndirectObject>> {
-        let mut current = resolved_page_object(&self.parser, without_wrappers(entry))?;
-        if !is_pages_node(&self.parser, dictionary_of(&current)?)? {
-            return Ok(current);
+        let page = resolved_page_object(&self.parser, Rc::clone(&entry))?;
+        let dict = dictionary_of(&page)?;
+        if !is_pages_node(dict) {
+            return Ok(entry);
         }
-        let max_depth = self.parser.limits().max_page_tree_depth;
-        let mut visited: HashSet<u32> = HashSet::from([current.object_number]);
-        for _ in 0..max_depth {
-            let dict = dictionary_of(&current)?;
-            let kids = match dict.get("Kids") {
-                Some(kids) => Some(self.parser.resolve_node(kids)?),
-                None => None,
-            };
-            let kids = kids.as_ref().map_or(&PdfValue::Null, |kids| kids.value());
-            let kids = kids.as_array()?;
-            // An empty node: PHP reads every page object in the tree instead (KIDS_EMPTY).
+
+        // The kids of this node are resolved; those of the nodes below are not, so a node with
+        // an indirect /Kids is an error.
+        let mut kids = node_kids(&self.parser, dict, false)?.0;
+        let mut visited: HashSet<u32> = HashSet::from([page.object_number]);
+        loop {
+            // A node without kids makes PHP read every page object in the tree.
             let Some(first) = kids.first() else {
-                return match self.all_pages_exhaustive()?.get(page_number - 1) {
-                    Some(PageEntry::Object(object)) => Ok(Rc::clone(object)),
-                    _ => Err(PdfError::Reader(format!(
-                        "page {page_number} not found in the page tree"
-                    ))),
-                };
+                return self.first_page_of_every_node(page_number);
             };
-            let reference = first.as_indirect_ref()?;
-            if !visited.insert(reference.object_number) {
+            let number = first.as_indirect_ref()?.object_number;
+            if !visited.insert(number) {
                 return Err(PdfError::CycleDetected(
-                    "recursive /Pages dictionary detected".to_owned(),
+                    "recursive pages dictionary detected".to_owned(),
                 ));
             }
-            current = resolved_page_object(
-                &self.parser,
-                without_wrappers(self.parser.object_rc(reference.object_number)?),
-            )?;
-            let dict = match &current.value {
-                PdfValue::Dictionary(dict) => dict,
-                _ => return Ok(current),
-            };
-            if !is_pages_node(&self.parser, dict)? {
-                return Ok(current);
+            let object = self.parser.object_rc(number)?;
+            let dict = dictionary_of(&object)?;
+            if !is_pages_node(dict) {
+                return Ok(object);
             }
+            kids = match dict.get("Kids") {
+                Some(PdfValue::Array(items)) => items.to_vec(),
+                _ => return Err(PdfError::Type("array value expected".to_owned())),
+            };
         }
-        Err(PdfError::LimitExceeded(format!(
-            "page tree depth exceeds maximum ({max_depth})"
-        )))
+    }
+
+    /// PHP's way out of a `/Pages` node without kids: the page of that number, once every page
+    /// object in the tree has been read (`PdfReaderException::KIDS_EMPTY`).
+    fn first_page_of_every_node(&self, page_number: usize) -> Result<Rc<PdfIndirectObject>> {
+        let pages = self.all_pages_exhaustive()?;
+        let object = match pages.get(page_number - 1) {
+            Some(PageEntry::Object(object)) => Some(Rc::clone(object)),
+            _ => None,
+        };
+        *self.pages.borrow_mut() = Some(pages);
+        object.ok_or_else(|| PdfError::Reader(format!("page {page_number} not found in the page tree")))
     }
 
     /// The entries of the page list (`PdfReader::readPages` in PHP).
@@ -935,7 +922,7 @@ impl PdfReader {
         let (root, pages_dict) = self.pages_dict()?;
         let mut visited: HashSet<u32> = root.into_iter().collect();
         let mut collected: Vec<PageEntry> = Vec::new();
-        self.walk_kids(&pages_dict, true, &mut visited, &mut collected, 0)?;
+        self.walk_kids(&pages_dict, true, &mut visited, &mut collected)?;
         *self.pages.borrow_mut() = Some(collected);
         Ok(())
     }
@@ -945,62 +932,71 @@ impl PdfReader {
         let (root, pages_dict) = self.pages_dict()?;
         let mut visited: HashSet<u32> = root.into_iter().collect();
         let mut collected: Vec<PageEntry> = Vec::new();
-        self.walk_kids(&pages_dict, false, &mut visited, &mut collected, 0)?;
+        self.walk_kids(&pages_dict, false, &mut visited, &mut collected)?;
         Ok(collected)
     }
 
-    /// Walks a `/Pages` node. With `leaf_shortcut`, a node whose `/Count` equals its number of
-    /// kids is a leaf and its entries are taken as they are, read when a page is asked for. Every
-    /// other node has each entry read, so that a cycle is caught.
+    /// Walks the page tree from `root` without nesting a call per level.
+    ///
+    /// With the leaf shortcut, a node whose `/Count` equals its number of kids is a leaf and its
+    /// entries are taken as they are, read when a page is asked for. Every other node has each
+    /// entry read, so that a cycle is caught.
     fn walk_kids(
         &self,
-        node_dict: &PdfDictionary,
+        root: &PdfDictionary,
         leaf_shortcut: bool,
         visited: &mut HashSet<u32>,
         collected: &mut Vec<PageEntry>,
-        depth: usize,
     ) -> Result<()> {
-        if depth > self.parser.limits().max_page_tree_depth {
-            return Err(PdfError::LimitExceeded(format!(
-                "page tree depth exceeds maximum ({})",
-                self.parser.limits().max_page_tree_depth
-            )));
-        }
-        let kids = match node_dict.get("Kids") {
-            Some(kids) => Some(self.parser.resolve_node(kids)?),
-            None => None,
+        let max_pages = self.parser.limits().max_pages;
+        let too_many = || {
+            PdfError::LimitExceeded(format!(
+                "page tree holds more pages than the maximum ({max_pages})"
+            ))
         };
-        let kids = kids.as_ref().map_or(&PdfValue::Null, |kids| kids.value());
-        let kids = kids.as_array()?;
-        let node_count = node_dict
-            .get("Count")
-            .map(|count| self.parser.resolve_node(count))
-            .transpose()?;
-        let is_leaf = leaf_shortcut
-            && node_count.as_ref().is_some_and(|count| {
-                matches!(count.value(), PdfValue::Integer(count) if usize::try_from(*count) == Ok(kids.len()))
-            });
-
-        for reference in kids {
-            if !is_leaf && collected.len() >= self.page_count()? {
-                break;
-            }
+        let expected = self.page_count()?;
+        // The nodes being walked, outermost first: their kids and the next one to visit.
+        let (kids, is_leaf) = node_kids(&self.parser, root, leaf_shortcut)?;
+        let mut stack: Vec<(Vec<PdfValue>, bool, usize)> = vec![(kids, is_leaf, 0)];
+        while let Some((kids, is_leaf, next)) = stack.last_mut() {
+            // A node whose kids are all visited is done.
+            let Some(reference) = kids.get(*next).cloned() else {
+                stack.pop();
+                continue;
+            };
+            *next += 1;
+            let is_leaf = *is_leaf;
             let number = reference.as_indirect_ref()?.object_number;
             if is_leaf {
+                if collected.len() >= max_pages {
+                    return Err(too_many());
+                }
                 collected.push(PageEntry::Reference(number));
                 continue;
             }
             if !visited.insert(number) {
                 return Err(PdfError::CycleDetected(
-                    "recursive /Pages dictionary detected".to_owned(),
+                    "recursive pages dictionary detected".to_owned(),
                 ));
             }
-            let object = without_wrappers(self.parser.object_rc(number)?);
-            match &object.value {
-                PdfValue::Dictionary(dict) if is_pages_node(&self.parser, dict)? => {
-                    self.walk_kids(dict, leaf_shortcut, visited, collected, depth + 1)?;
+            let object = self.parser.object_rc(number)?;
+            let PdfValue::Dictionary(dict) = &object.value else {
+                // PHP asks for the object's /Type, which takes a dictionary.
+                return Err(PdfError::Type("dictionary value expected".to_owned()));
+            };
+            if is_pages_node(dict) {
+                let (kids, is_leaf) = node_kids(&self.parser, dict, leaf_shortcut)?;
+                stack.push((kids, is_leaf, 0));
+            } else {
+                if collected.len() >= max_pages {
+                    return Err(too_many());
                 }
-                _ => collected.push(PageEntry::Object(object)),
+                collected.push(PageEntry::Object(object));
+            }
+            // PHP stops reading a node's kids once it has the declared number of pages. A count
+            // that is no integer, or lies outside what a page list can hold, never matches.
+            if collected.len() == expected {
+                stack.pop();
             }
         }
         Ok(())

@@ -40,9 +40,6 @@ pub struct PdfMergeConfig {
     /// Maximum nesting depth for direct arrays and dictionaries (`PDF_MERGE_MAX_NESTED_LEVEL`, default 20).
     #[env(with = read_max_nested_level, default = 20)]
     pub max_nested_object_level: usize,
-    /// Maximum `/Prev` cross-reference chain depth (`PDF_MERGE_MAX_XREF_DEPTH`, default 128).
-    #[env(with = read_max_xref_depth, default = 128)]
-    pub max_xref_chain_depth: usize,
     /// Maximum indirect objects parsed or copied per document (`PDF_MERGE_MAX_OBJECT_COUNT`, default 500_000).
     #[env(with = read_max_object_count, default = 500_000)]
     pub max_object_count: usize,
@@ -73,7 +70,6 @@ impl PdfMergeConfig {
                 self.max_decompressed_stream_bytes,
             ),
             ("PDF_MERGE_MAX_NESTED_LEVEL", self.max_nested_object_level),
-            ("PDF_MERGE_MAX_XREF_DEPTH", self.max_xref_chain_depth),
             ("PDF_MERGE_MAX_OBJECT_COUNT", self.max_object_count),
             ("PDF_MERGE_MAX_PAGES", self.max_pages),
         ] {
@@ -91,7 +87,6 @@ impl PdfMergeConfig {
             .with_max_input_bytes(self.max_input_bytes)
             .with_max_decompressed_stream_bytes(self.max_decompressed_stream_bytes)
             .with_max_nested_object_level(self.max_nested_object_level)
-            .with_max_xref_chain_depth(self.max_xref_chain_depth)
             .with_max_object_count(self.max_object_count)
             .with_max_pages(self.max_pages)
     }
@@ -109,10 +104,6 @@ fn read_max_nested_level(env: &Env) -> Option<usize> {
     env.get::<usize>("PDF_MERGE_MAX_NESTED_LEVEL")
 }
 
-fn read_max_xref_depth(env: &Env) -> Option<usize> {
-    env.get::<usize>("PDF_MERGE_MAX_XREF_DEPTH")
-}
-
 fn read_max_object_count(env: &Env) -> Option<usize> {
     env.get::<usize>("PDF_MERGE_MAX_OBJECT_COUNT")
 }
@@ -126,7 +117,6 @@ fn read_env_error(env: &Env) -> Option<ConfigError> {
         "PDF_MERGE_MAX_INPUT_BYTES",
         "PDF_MERGE_MAX_DECOMPRESSED_BYTES",
         "PDF_MERGE_MAX_NESTED_LEVEL",
-        "PDF_MERGE_MAX_XREF_DEPTH",
         "PDF_MERGE_MAX_OBJECT_COUNT",
         "PDF_MERGE_MAX_PAGES",
     ] {

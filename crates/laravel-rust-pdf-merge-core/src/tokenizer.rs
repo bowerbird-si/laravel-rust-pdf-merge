@@ -26,27 +26,38 @@ pub(crate) const fn is_pdf_delimiter(b: u8) -> bool {
     )
 }
 
-/// Remembers where the last search for `endstream` ended (see [`StreamScanMemo::find_endstream`]).
+/// Remembers the outcome of the last search for `endstream` (see [`StreamScanMemo::find_endstream`]).
 #[derive(Debug, Default)]
 pub(crate) struct StreamScanMemo {
-    /// Start of the last search and its result: the position of the first `endstream` at or after
-    /// that start, or `None` when the document has none from there on.
+    /// The search went from `from` to the end of the document, or up to the first hit.
     last: Cell<Option<(usize, Option<usize>)>>,
 }
 
 impl StreamScanMemo {
     /// Position of the first `endstream` in `data` at or after `start`.
     ///
-    /// A search covers everything from its start to the first hit or to the end of the document,
-    /// so a later search that starts at or after that start needs no scan. Without this, a document
-    /// whose streams lack `endstream` would be scanned to its end once per stream.
+    /// A search covers everything from its start to the first hit or to the end of the document.
+    /// A later search that starts at or after that start, and before its hit, needs no scan; one
+    /// that starts earlier only scans what lies before it. Without this, a document whose streams
+    /// lack `endstream` would be scanned to its end once per stream.
+    ///
+    /// `data` must be the same document for every call.
     pub(crate) fn find_endstream(&self, data: &[u8], start: usize) -> Option<usize> {
-        if let Some((scanned_from, found)) = self.last.get()
-            && start >= scanned_from
-        {
-            return found;
+        if let Some((from, found)) = self.last.get() {
+            match found {
+                Some(hit) if start >= from && start <= hit => return Some(hit),
+                None if start >= from => return None,
+                None => {
+                    let hit = find_subslice(&data[start..from], b"endstream").map(|at| start + at);
+                    if hit.is_some() {
+                        self.last.set(Some((start, hit)));
+                    }
+                    return hit;
+                }
+                Some(_) => {}
+            }
         }
-        let found = find_subslice(&data[start.min(data.len())..], b"endstream").map(|at| start + at);
+        let found = find_subslice(&data[start..], b"endstream").map(|at| start + at);
         self.last.set(Some((start, found)));
         found
     }
@@ -96,46 +107,15 @@ impl<'a> SliceTokenizer<'a> {
         }
     }
 
-    pub(crate) fn skip_line(&mut self) {
-        while let Some(&b) = self.data.get(self.pos) {
-            self.pos += 1;
-            if b == b'\n' {
-                break;
-            }
-            if b == b'\r' {
-                if self.data.get(self.pos) == Some(&b'\n') {
-                    self.pos += 1;
-                }
-                break;
-            }
-        }
+    /// Reads exactly `len` bytes, or nothing when the data ends before (`StreamReader::readBytes`).
+    pub(crate) fn read_bytes(&mut self, len: usize) -> Option<&'a [u8]> {
+        let end = self.pos.checked_add(len)?;
+        let bytes = self.data.get(self.pos..end)?;
+        self.pos = end;
+        Some(bytes)
     }
 
-    pub(crate) fn read_line(&mut self) -> Option<&'a [u8]> {
-        if self.pos >= self.data.len() {
-            return None;
-        }
-        let start = self.pos;
-        while let Some(&b) = self.data.get(self.pos) {
-            if b == b'\n' {
-                let line = &self.data[start..self.pos];
-                self.pos += 1;
-                return Some(line);
-            }
-            if b == b'\r' {
-                let line = &self.data[start..self.pos];
-                self.pos += 1;
-                if self.data.get(self.pos) == Some(&b'\n') {
-                    self.pos += 1;
-                }
-                return Some(line);
-            }
-            self.pos += 1;
-        }
-        Some(&self.data[start..self.pos])
-    }
-
-    /// Reads a line of at most `max` bytes, as `StreamReader::readLine($len)` does in PHP.
+    /// Reads a line of at most `max` bytes, as `StreamReader::readLine($length)` does in PHP.
     pub(crate) fn read_line_max(&mut self, max: usize) -> Option<&'a [u8]> {
         if self.pos >= self.data.len() {
             return None;
@@ -171,7 +151,9 @@ impl<'a> SliceTokenizer<'a> {
 
             match b {
                 b'%' => {
-                    self.skip_line();
+                    // PHP skips a comment with a line read of at most 1024 bytes; what follows
+                    // in a longer comment is tokenized like any other data.
+                    self.read_line_max(1024);
                     continue;
                 }
                 b'/' | b'[' | b']' | b'(' | b')' | b'{' | b'}' | b'<' | b'>' => {
@@ -192,10 +174,11 @@ impl<'a> SliceTokenizer<'a> {
         }
     }
 
-    /// Reads a PDF value with recursion-depth and nested-object-count bounds.
+    /// Reads the next PDF value with nesting-depth and value-count bounds.
     ///
-    /// When `stream_resolver` is `Some`, indirect objects containing `stream ... endstream`
-    /// resolve `/Length` via the callback (or scan to `endstream`).
+    /// `None` is the `false` FPDI's parser returns when the data ends inside a value. When
+    /// `resolve_length` is given, the `/Length` of a stream is resolved through it (or the stream
+    /// is taken to end at `endstream`).
     pub(crate) fn read_value<F>(
         &mut self,
         limits: &ParserLimits,
@@ -210,7 +193,6 @@ impl<'a> SliceTokenizer<'a> {
             return Ok(None);
         };
         self.read_value_from_token(token, limits, level, value_count, resolve_length)
-            .map(Some)
     }
 
     pub(crate) fn read_value_from_token<F>(
@@ -220,7 +202,7 @@ impl<'a> SliceTokenizer<'a> {
         level: usize,
         value_count: &mut usize,
         resolve_length: &mut F,
-    ) -> Result<PdfValue>
+    ) -> Result<Option<PdfValue>>
     where
         F: FnMut(&PdfDictionary) -> Result<Option<usize>>,
     {
@@ -241,95 +223,163 @@ impl<'a> SliceTokenizer<'a> {
         }
 
         match token.as_str() {
-            "(" => Ok(PdfValue::LiteralString(self.parse_literal_string())),
+            "(" => Ok(Some(PdfValue::LiteralString(self.parse_literal_string()))),
             "<" => {
                 if self.peek_byte() == Some(b'<') {
                     self.pos += 1;
                     // Entries sit one level below the dictionary's own.
-                    let dict = self.parse_dictionary(limits, level + 1, value_count, resolve_length)?;
-                    Ok(PdfValue::Dictionary(dict))
+                    self.parse_dictionary(limits, level + 1, value_count, resolve_length)
+                        .map(|dict| dict.map(PdfValue::Dictionary))
                 } else {
-                    let hex = self.parse_hex_string()?;
-                    Ok(PdfValue::HexString(hex))
+                    self.parse_hex_string().map(|hex| hex.map(PdfValue::HexString))
                 }
             }
-            "/" => Ok(PdfValue::Name(self.parse_name())),
-            "[" => {
-                let arr = self.parse_array(limits, level + 1, value_count, resolve_length)?;
-                Ok(PdfValue::Array(arr))
-            }
-            "true" => Ok(PdfValue::Boolean(true)),
-            "false" => Ok(PdfValue::Boolean(false)),
-            "null" => Ok(PdfValue::Null),
+            "/" => Ok(Some(PdfValue::Name(self.parse_name()))),
+            "[" => self
+                .parse_array(limits, level + 1, value_count, resolve_length)
+                .map(|items| items.map(PdfValue::Array)),
+            "true" => Ok(Some(PdfValue::Boolean(true))),
+            "false" => Ok(Some(PdfValue::Boolean(false))),
+            "null" => Ok(Some(PdfValue::Null)),
             _ => {
                 if let Some(num_val) = parse_pdf_number(&token) {
                     // `N G obj` or `N G R`: PHP casts both numbers to integers.
-                    if let Some(n) = numeric_to_i64(&num_val)
-                        && n >= 0
-                        && let Some(tok2) = self.next_token()
-                    {
-                        if let Some(g) = parse_pdf_number(&tok2).as_ref().and_then(numeric_to_i64)
-                            && g >= 0
-                            && let Some(tok3) = self.next_token()
-                        {
-                            if tok3 == "obj" {
-                                let obj_num = u32::try_from(n).map_err(|_| {
-                                    PdfError::Parser(format!("object number out of range: {n}"))
-                                })?;
-                                let gen_num = u16::try_from(g).map_err(|_| {
-                                    PdfError::Parser(format!("generation number out of range: {g}"))
-                                })?;
-                                // A value that is itself an `N G obj` counts as a level, so
-                                // that a long chain of them cannot exhaust the stack.
-                                let inner = self
-                                    .read_value(limits, level + 1, value_count, resolve_length)?
-                                    .ok_or_else(|| {
-                                        PdfError::Parser(format!("unexpected EOF inside object {obj_num}"))
-                                    })?;
-                                let final_val = if let Some(next_tok) = self.next_token() {
-                                    if next_tok == "stream" {
-                                        let dict = match inner {
-                                            PdfValue::Dictionary(d) => d,
-                                            _ => {
-                                                return Err(PdfError::Type(
-                                                    "stream must be preceded by a dictionary".to_owned(),
-                                                ));
-                                            }
-                                        };
-                                        let stream = self.parse_stream(dict, limits, resolve_length)?;
-                                        PdfValue::Stream(stream)
-                                    } else {
-                                        self.push_stack(next_tok);
-                                        inner
-                                    }
-                                } else {
-                                    inner
-                                };
-                                return Ok(PdfValue::IndirectObject(Box::new(PdfIndirectObject::new(
-                                    obj_num, gen_num, final_val,
-                                ))));
-                            }
-                            if tok3 == "R" {
-                                let obj_num = u32::try_from(n).map_err(|_| {
-                                    PdfError::Parser(format!("referenced object number out of range: {n}"))
-                                })?;
-                                let gen_num = u16::try_from(g).map_err(|_| {
-                                    PdfError::Parser(format!("referenced generation out of range: {g}"))
-                                })?;
-                                return Ok(PdfValue::IndirectRef(PdfIndirectRef::new(obj_num, gen_num)));
-                            }
-                            self.push_stack(tok3);
+                    if let Some((n, g, is_obj)) = self.indirect_head(&token)? {
+                        if is_obj {
+                            let (obj_num, gen_num) = object_head(n, g, "object")?;
+                            return self.read_indirect_object(
+                                obj_num,
+                                gen_num,
+                                limits,
+                                value_count,
+                                resolve_length,
+                            );
                         }
-                        self.push_stack(tok2);
+                        let (obj_num, gen_num) = object_head(n, g, "referenced object")?;
+                        return Ok(Some(PdfValue::IndirectRef(PdfIndirectRef::new(obj_num, gen_num))));
                     }
-                    Ok(num_val)
+                    Ok(Some(num_val))
                 } else {
-                    Ok(PdfValue::Token(token))
+                    Ok(Some(PdfValue::Token(token)))
                 }
             }
         }
     }
 
+    /// For a number that another number follows: both, and whether `obj` comes after them (`true`)
+    /// or `R` (`false`). `None` when it is neither; the tokens read are then put back.
+    fn indirect_head(&mut self, token: &str) -> Result<Option<(i64, i64, bool)>> {
+        let Some(n) = parse_pdf_number(token)
+            .as_ref()
+            .and_then(numeric_to_i64)
+            .filter(|n| *n >= 0)
+        else {
+            return Ok(None);
+        };
+        let Some(tok2) = self.next_token() else {
+            return Ok(None);
+        };
+        let Some(g) = parse_pdf_number(&tok2)
+            .as_ref()
+            .and_then(numeric_to_i64)
+            .filter(|g| *g >= 0)
+        else {
+            self.push_stack(tok2);
+            return Ok(None);
+        };
+        let Some(tok3) = self.next_token() else {
+            self.push_stack(tok2);
+            return Ok(None);
+        };
+        if tok3 == "obj" {
+            return Ok(Some((n, g, true)));
+        }
+        if tok3 == "R" {
+            return Ok(Some((n, g, false)));
+        }
+        self.push_stack(tok3);
+        self.push_stack(tok2);
+        Ok(None)
+    }
+
+    /// The value after `N G obj`, wrapped in that object (`PdfIndirectObject::parse` in PHP).
+    ///
+    /// PHP reads that value through a new `readValue()` call at nesting level 0, so one `N G obj`
+    /// can sit inside another as often as a file likes. The heads met on the way are collected and
+    /// wrapped around the value, innermost first, instead of nesting a Rust call for each.
+    fn read_indirect_object<F>(
+        &mut self,
+        obj_num: u32,
+        gen_num: u16,
+        limits: &ParserLimits,
+        value_count: &mut usize,
+        resolve_length: &mut F,
+    ) -> Result<Option<PdfValue>>
+    where
+        F: FnMut(&PdfDictionary) -> Result<Option<usize>>,
+    {
+        // The heads still waiting for their value, outermost first.
+        let mut heads: Vec<(u32, u16)> = Vec::new();
+        let mut head = (obj_num, gen_num);
+        let value = loop {
+            let Some(token) = self.next_token() else {
+                return Ok(None);
+            };
+            match self.indirect_head(&token)? {
+                Some((n, g, true)) => {
+                    // Reading the value is a call of its own in PHP, counted like any other.
+                    let seen = *value_count;
+                    *value_count = seen.saturating_add(1);
+                    if seen > limits.max_nested_objects_count {
+                        return Err(PdfError::LimitExceeded(format!(
+                            "maximum nested object count ({}) exceeded",
+                            limits.max_nested_objects_count
+                        )));
+                    }
+                    let (n, g) = object_head(n, g, "object")?;
+                    heads.push(head);
+                    head = (n, g);
+                    continue;
+                }
+                // A reference is a value of its own: its tokens go back for the call below.
+                Some((_, g, false)) => {
+                    self.push_stack("R".to_owned());
+                    self.push_stack(g.to_string());
+                }
+                None => {}
+            }
+            break self.read_value_from_token(token, limits, 0, value_count, resolve_length)?;
+        };
+        let Some(mut value) = value else {
+            return Ok(None);
+        };
+
+        loop {
+            value = match self.next_token() {
+                Some(token) if token == "stream" => {
+                    let PdfValue::Dictionary(dict) = value else {
+                        return Err(PdfError::Type(
+                            "stream must be preceded by a dictionary".to_owned(),
+                        ));
+                    };
+                    PdfValue::Stream(self.parse_stream(dict, limits, resolve_length)?)
+                }
+                Some(token) => {
+                    self.push_stack(token);
+                    value
+                }
+                None => value,
+            };
+            value = PdfValue::IndirectObject(Box::new(PdfIndirectObject::new(head.0, head.1, value)));
+            match heads.pop() {
+                Some(outer) => head = outer,
+                None => return Ok(Some(value)),
+            }
+        }
+    }
+
+    /// The content of a `(...)` string. One that never closes takes all that is left of the
+    /// data, as in PHP.
     fn parse_literal_string(&mut self) -> Vec<u8> {
         let start = self.pos;
         let mut depth: usize = 1;
@@ -351,25 +401,22 @@ impl<'a> SliceTokenizer<'a> {
                 }
             }
         }
-        let end = if depth == 0 && self.pos > start {
-            self.pos - 1
-        } else {
-            self.pos
-        };
-        self.data[start..end].to_vec()
+        // The closing bracket belongs to the string only when the string was closed.
+        let len = self.pos - start - usize::from(depth == 0);
+        self.data[start..start + len].to_vec()
     }
 
-    fn parse_hex_string(&mut self) -> Result<String> {
+    fn parse_hex_string(&mut self) -> Result<Option<String>> {
         let start = self.pos;
         while self.pos < self.data.len() {
             if self.data[self.pos] == b'>' {
                 let s = String::from_utf8_lossy(&self.data[start..self.pos]).into_owned();
                 self.pos += 1;
-                return Ok(s);
+                return Ok(Some(s));
             }
             self.pos += 1;
         }
-        Err(PdfError::Parser("unterminated hexadecimal string".to_owned()))
+        Ok(None)
     }
 
     fn parse_name(&mut self) -> String {
@@ -395,22 +442,25 @@ impl<'a> SliceTokenizer<'a> {
         level: usize,
         value_count: &mut usize,
         resolve_length: &mut F,
-    ) -> Result<Vec<PdfValue>>
+    ) -> Result<Option<Vec<PdfValue>>>
     where
         F: FnMut(&PdfDictionary) -> Result<Option<usize>>,
     {
         let mut items = Vec::new();
         loop {
             let Some(tok) = self.next_token() else {
-                return Err(PdfError::Parser("unterminated PDF array".to_owned()));
+                return Ok(None);
             };
             if tok == "]" {
                 break;
             }
-            let val = self.read_value_from_token(tok, limits, level, value_count, resolve_length)?;
+            let Some(val) = self.read_value_from_token(tok, limits, level, value_count, resolve_length)?
+            else {
+                return Ok(None);
+            };
             items.push(val);
         }
-        Ok(items)
+        Ok(Some(items))
     }
 
     /// Parses `<< /Key value ... >>` (`PdfDictionary::parse` in PHP).
@@ -422,35 +472,31 @@ impl<'a> SliceTokenizer<'a> {
         level: usize,
         value_count: &mut usize,
         resolve_length: &mut F,
-    ) -> Result<PdfDictionary>
+    ) -> Result<Option<PdfDictionary>>
     where
         F: FnMut(&PdfDictionary) -> Result<Option<usize>>,
     {
         let mut dict = PdfDictionary::new();
         loop {
             let Some(tok) = self.next_token() else {
-                return Err(PdfError::Parser("unterminated PDF dictionary".to_owned()));
+                return Ok(None);
             };
-            if tok == ">" {
-                if self.peek_byte() == Some(b'>') {
-                    self.pos += 1;
-                    break;
-                }
-                return Err(PdfError::Parser(
-                    "malformed dictionary closing delimiter".to_owned(),
-                ));
+            if tok == ">" && self.peek_byte() == Some(b'>') {
+                self.pos += 1;
+                break;
             }
             // The key is read as a value, as in PHP, so that it counts toward the limits.
-            let key = self.read_value_from_token(tok, limits, level, value_count, resolve_length)?;
+            let Some(key) = self.read_value_from_token(tok, limits, level, value_count, resolve_length)?
+            else {
+                return Ok(None);
+            };
             let PdfValue::Name(key) = key else {
-                // Not a key: FPDI ignores everything up to the closing ">>".
-                self.skip_to_dictionary_end()?;
-                break;
+                // Not a key: FPDI ignores everything up to the closing ">>" and keeps
+                // the entries it has.
+                return self.skip_to_dictionary_end().map(|closed| closed.then_some(dict));
             };
             let Some(val) = self.read_value(limits, level, value_count, resolve_length)? else {
-                return Err(PdfError::Parser(
-                    "unexpected EOF reading value for dictionary key".to_owned(),
-                ));
+                return Ok(None);
             };
             // A key without a value right before ">>" is dropped.
             if matches!(&val, PdfValue::Token(t) if t == ">") && self.peek_byte() == Some(b'>') {
@@ -463,18 +509,19 @@ impl<'a> SliceTokenizer<'a> {
             // Keys are stored as FPDI stores them: unescaped, then escaped again.
             dict.insert(escape_pdf_name(&unescape_pdf_name(&key)), val);
         }
-        Ok(dict)
+        Ok(Some(dict))
     }
 
-    /// Skips tokens until the closing `>>` (two `>` tokens in a row).
-    fn skip_to_dictionary_end(&mut self) -> Result<()> {
+    /// Skips tokens until the closing `>>` (two `>` tokens in a row). `false` when the data ends
+    /// first.
+    fn skip_to_dictionary_end(&mut self) -> Result<bool> {
         let mut last = String::new();
         loop {
-            let tok = self
-                .next_token()
-                .ok_or_else(|| PdfError::Parser("unterminated PDF dictionary".to_owned()))?;
+            let Some(tok) = self.next_token() else {
+                return Ok(false);
+            };
             if tok == ">" && last == ">" {
-                return Ok(());
+                return Ok(true);
             }
             last = tok;
         }
@@ -528,11 +575,12 @@ impl<'a> SliceTokenizer<'a> {
             }
         }
 
-        // Fallback: the stream ends at the next `endstream` (PdfStream::extractStream).
-        let end = self
-            .scans
-            .find_endstream(self.data, stream_start)
-            .ok_or_else(|| PdfError::Type("cannot extract stream: missing 'endstream'".to_owned()))?;
+        // Fallback: the stream ends at the next `endstream` (PdfStream::extractStream). Without
+        // one, PHP keeps the object and fails when the bytes are asked for.
+        let Some(end) = self.scans.find_endstream(self.data, stream_start) else {
+            self.pos = stream_start;
+            return Ok(PdfStream::unextractable(dict));
+        };
         let mut raw = &self.data[stream_start..end];
         if raw.ends_with(b"\r\n") {
             raw = &raw[..raw.len() - 2];
@@ -553,9 +601,18 @@ impl<'a> SliceTokenizer<'a> {
     }
 }
 
+/// The object and generation number of an `N G obj` or `N G R` head, as PHP casts them.
+fn object_head(n: i64, g: i64, what: &str) -> Result<(u32, u16)> {
+    let obj_num =
+        u32::try_from(n).map_err(|_| PdfError::Parser(format!("{what} number out of range: {n}")))?;
+    let gen_num =
+        u16::try_from(g).map_err(|_| PdfError::Parser(format!("{what} generation out of range: {g}")))?;
+    Ok((obj_num, gen_num))
+}
+
 /// Parses a numeric token as PHP's `is_numeric()` does: an optional sign, digits with an optional
 /// fraction, and an optional exponent. A token without fraction or exponent that fits an integer
-/// is an integer; every other numeric token is a finite real.
+/// is an integer; every other numeric token is a real.
 pub(crate) fn parse_pdf_number(tok: &str) -> Option<PdfValue> {
     let bytes = tok.as_bytes();
     let mut i = usize::from(matches!(bytes.first(), Some(b'+' | b'-')));
@@ -599,10 +656,8 @@ pub(crate) fn parse_pdf_number(tok: &str) -> Option<PdfValue> {
     {
         return Some(PdfValue::Integer(v));
     }
-    tok.parse::<f64>()
-        .ok()
-        .filter(|v| v.is_finite())
-        .map(PdfValue::Real)
+    // PHP keeps an infinite value for an exponent too large to represent.
+    tok.parse::<f64>().ok().map(PdfValue::Real)
 }
 
 /// A numeric value truncated toward zero, as PHP's `(int)` cast does.
