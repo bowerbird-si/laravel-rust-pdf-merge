@@ -438,8 +438,8 @@ impl<'a> Page<'a> {
         let mut visited: HashSet<u32> = HashSet::from([page.object_number]);
         // The object whose dictionary is looked at.
         let mut current = Rc::clone(page);
-        loop {
-            let dict = dictionary_of(&current)?;
+        // A parent that is no dictionary ends the walk.
+        while let Ok(dict) = dictionary_of(&current) {
             for key in &missing {
                 if let Some(index) = dict.position(key) {
                     found.insert(key, (Rc::clone(&current), index));
@@ -452,17 +452,14 @@ impl<'a> Page<'a> {
             if missing.is_empty() {
                 break;
             }
-            let resolved = self.parser.follow(reference, &mut visited)?;
-            let parent = match resolved {
-                Resolved::Object(object) => object,
+            match self.parser.follow(reference, &mut visited)? {
+                Resolved::Object(object) => current = object,
                 // A parent written inline is taken as a node of its own.
                 Resolved::Borrowed(PdfValue::Dictionary(inline)) => {
-                    Rc::new(PdfIndirectObject::new(0, 0, PdfValue::Dictionary(inline.clone())))
+                    current = Rc::new(PdfIndirectObject::new(0, 0, PdfValue::Dictionary(inline.clone())));
                 }
-                // A parent that is no dictionary ends the walk.
                 Resolved::Borrowed(_) => break,
-            };
-            current = parent;
+            }
         }
         Ok(())
     }
@@ -671,21 +668,21 @@ impl<'a> Page<'a> {
         let (urx, ury) = gs.to_user_space(rect.urx(), rect.ury());
         let normalized_rect = Rectangle::new(llx, lly, urx, ury);
 
-        // Quad points come in groups of eight. Any other number leaves the link without them,
-        // and one value that is not a number drops the link.
+        // Quad points come in groups of eight. Any other number leaves the link without them;
+        // a value that is not a number, or a /QuadPoints that cannot be read, drops the link.
         let mut normalized_quad_points = Vec::new();
-        if let Some(quad_points) = annot
-            .get("QuadPoints")
-            .and_then(|value| resolve_opt(parser, value))
-            && let PdfValue::Array(qp_arr) = quad_points.value()
-            && qp_arr.len().is_multiple_of(8)
-        {
-            for pair in qp_arr.as_chunks::<2>().0 {
-                let x = resolve_opt(parser, &pair[0])?.value().as_f64().ok()?;
-                let y = resolve_opt(parser, &pair[1])?.value().as_f64().ok()?;
-                let (tx, ty) = gs.to_user_space(x, y);
-                normalized_quad_points.push(tx);
-                normalized_quad_points.push(ty);
+        if let Some(quad_points) = annot.get("QuadPoints") {
+            let quad_points = resolve_opt(parser, quad_points)?;
+            if let PdfValue::Array(qp_arr) = quad_points.value()
+                && qp_arr.len().is_multiple_of(8)
+            {
+                for pair in qp_arr.as_chunks::<2>().0 {
+                    let x = resolve_opt(parser, &pair[0])?.value().as_f64().ok()?;
+                    let y = resolve_opt(parser, &pair[1])?.value().as_f64().ok()?;
+                    let (tx, ty) = gs.to_user_space(x, y);
+                    normalized_quad_points.push(tx);
+                    normalized_quad_points.push(ty);
+                }
             }
         }
 
@@ -820,8 +817,8 @@ impl PdfReader {
     /// Returns the page count the document's `/Pages` dictionary declares (`PdfReader::getPageCount`).
     ///
     /// FPDI returns the `/Count` value as it is, an integer or a real, and only compares page
-    /// numbers with it. A real keeps every page of the tree reachable unless it is below one;
-    /// that is what [`usize::MAX`] stands for here.
+    /// numbers with it. A real counts as its whole part; one too large for that, or not finite,
+    /// leaves every page of the tree reachable, which is what [`usize::MAX`] stands for here.
     pub fn page_count(&self) -> Result<usize> {
         if let Some(count) = *self.page_count.borrow() {
             return Ok(count);
@@ -832,8 +829,16 @@ impl PdfReader {
             .ok_or_else(|| PdfError::Type("numeric value expected".to_owned()))?;
         let count = match self.parser.resolve_node(count)?.value() {
             PdfValue::Integer(n) => usize::try_from(*n).unwrap_or(0),
-            PdfValue::Real(v) if *v < 1.0 => 0,
-            PdfValue::Real(_) => usize::MAX,
+            PdfValue::Real(v) => {
+                let whole = v.trunc();
+                if whole < 1.0 {
+                    0
+                } else if whole >= usize::MAX as f64 {
+                    usize::MAX
+                } else {
+                    whole as usize
+                }
+            }
             _ => return Err(PdfError::Type("numeric value expected".to_owned())),
         };
         *self.page_count.borrow_mut() = Some(count);

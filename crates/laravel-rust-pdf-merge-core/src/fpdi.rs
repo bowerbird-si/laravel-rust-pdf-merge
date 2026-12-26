@@ -1326,29 +1326,32 @@ fn build_imported_page_stream(
             Ok(value) => value.clone(),
             Err(_) => return empty(dict),
         },
-        _ => return empty(dict),
+        // Without /Contents the page has no content, which PHP handles like any other.
+        _ => PdfValue::Null,
     };
     let contents = match parser.resolve_node(&contents_value) {
         Ok(contents) => contents,
         Err(PdfError::LimitExceeded(msg)) => return Err(PdfError::LimitExceeded(msg)),
         Err(_) => return empty(dict),
     };
+    let contents = contents.value();
 
     // A single stream is passed through with its filters (FpdiTrait::importPage).
-    let only_item = match contents.value() {
+    let only_item = match contents {
         PdfValue::Array(items) if items.len() == 1 => match parser.resolve_node(&items[0]) {
             Ok(resolved) => Some(resolved),
             Err(PdfError::LimitExceeded(msg)) => return Err(PdfError::LimitExceeded(msg)),
-            Err(_) => None,
+            Err(_) => return empty(dict),
         },
         _ => None,
     };
-    let single_stream = match contents.value() {
+    let single_stream: Option<&PdfStream> = match contents {
         PdfValue::Stream(stream) => Some(stream),
         PdfValue::Array(items) if items.len() == 1 => {
             match only_item.as_ref().map(|resolved| resolved.value()) {
                 Some(PdfValue::Stream(stream)) => Some(stream),
-                _ => None,
+                // PHP asks the item for a dictionary it does not have.
+                _ => return empty(dict),
             }
         }
         _ => None,
@@ -1388,12 +1391,15 @@ fn build_imported_page_stream(
         Err(_) => return empty(dict),
     };
     let final_bytes = if compress {
-        dict.insert("Filter", PdfValue::Name("FlateDecode".to_owned()));
         zlib_compress(&unfiltered)?
     } else {
         unfiltered
     };
+    // PHP writes /Length first and /Filter after it.
     dict.insert("Length", PdfValue::Integer(final_bytes.len() as i64));
+    if compress {
+        dict.insert("Filter", PdfValue::Name("FlateDecode".to_owned()));
+    }
     Ok(PdfStream::new(dict, final_bytes))
 }
 
@@ -1625,13 +1631,16 @@ impl PdfOutputWriter {
     }
 }
 
+/// A real as FPDI's writer prints it: five decimals with the trailing zeros and the point
+/// removed. A negative value that small it rounds to nothing keeps its sign (`-0`); a negative
+/// zero does not.
 fn format_pdf_real(v: f64) -> String {
-    if !v.is_finite() || v.abs() < 5e-6 {
+    if !v.is_finite() || v == 0.0 {
         return "0".to_owned();
     }
     let s = format!("{v:.5}");
     let trimmed = s.trim_end_matches('0').trim_end_matches('.');
-    if trimmed.is_empty() || trimmed == "-0" {
+    if trimmed.is_empty() {
         "0".to_owned()
     } else {
         trimmed.to_owned()

@@ -267,12 +267,14 @@ impl PdfMerger {
             };
 
             let mut last_size = None;
-            let page_numbers: Vec<usize> = match doc.pages {
-                PageSelection::All => (1..=page_count).collect(),
-                PageSelection::Pages(list) => list,
+            // PHP merges `for ($i = 1; $i <= $count; $i++)`: a declared count beyond the pages
+            // that exist ends the merge at the first page that is missing.
+            let mut page_numbers: Box<dyn Iterator<Item = usize>> = match &doc.pages {
+                PageSelection::All => Box::new(1..=page_count),
+                PageSelection::Pages(list) => Box::new(list.iter().copied()),
             };
 
-            for page_num in page_numbers {
+            for page_num in page_numbers.by_ref() {
                 if page_num < 1 || page_num > page_count {
                     return Err(PdfError::InvalidArgument(format!(
                         "page number \"{page_num}\" out of available page range (1 - {page_count}) in '{}'",

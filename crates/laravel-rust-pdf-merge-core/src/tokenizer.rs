@@ -247,11 +247,13 @@ impl<'a> SliceTokenizer<'a> {
                     if let Some((n, g, is_obj)) = self.indirect_head(&token)? {
                         if is_obj {
                             let (obj_num, gen_num) = object_head(n, g, "object")?;
+                            // PHP reads an object's value with a counter of its own.
+                            let mut inner_count = 0;
                             return self.read_indirect_object(
                                 obj_num,
                                 gen_num,
                                 limits,
-                                value_count,
+                                &mut inner_count,
                                 resolve_length,
                             );
                         }
@@ -327,15 +329,8 @@ impl<'a> SliceTokenizer<'a> {
             };
             match self.indirect_head(&token)? {
                 Some((n, g, true)) => {
-                    // Reading the value is a call of its own in PHP, counted like any other.
-                    let seen = *value_count;
-                    *value_count = seen.saturating_add(1);
-                    if seen > limits.max_nested_objects_count {
-                        return Err(PdfError::LimitExceeded(format!(
-                            "maximum nested object count ({}) exceeded",
-                            limits.max_nested_objects_count
-                        )));
-                    }
+                    // PHP reads the value of each head with a counter of its own.
+                    *value_count = 1;
                     let (n, g) = object_head(n, g, "object")?;
                     heads.push(head);
                     head = (n, g);
