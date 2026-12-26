@@ -15,7 +15,7 @@ use crate::error::{PdfError, Result};
 use crate::limits::ParserLimits;
 use crate::parser::PdfParser;
 use crate::reader::{ExternalLink, PageBoundary, PdfReader};
-use crate::types::{PdfDictionary, PdfIndirectObject, PdfIndirectRef, PdfStream, PdfValue};
+use crate::types::{PdfDictionary, PdfIndirectRef, PdfStream, PdfValue};
 
 /// Measurement unit used for page sizes and coordinates (`FPDF::__construct($orientation, $unit, $size)`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -345,6 +345,8 @@ pub struct Fpdi {
     custom_order: Vec<String>,
     current_template_key: Option<String>,
     next_template_id: usize,
+    /// Bytes held for the output so far: imported page streams and template buffers.
+    held_bytes: usize,
 }
 
 impl Default for Fpdi {
@@ -395,6 +397,7 @@ impl Fpdi {
             custom_order: Vec::new(),
             current_template_key: None,
             next_template_id: 0,
+            held_bytes: 0,
         }
     }
 
@@ -616,12 +619,12 @@ impl Fpdi {
             );
         }
 
-        // Build Form XObject stream (passthrough for single stream, recompress for multi-stream)
-        let page_dict = page.page_dictionary()?;
+        // Build the Form XObject stream: a page with one content stream passes it through as it
+        // is, any other has its content decoded and joined (FpdiTrait::importPage). A page whose
+        // content cannot be read gets an empty stream, as in PHP; the limits of this port end the import.
         let parser = reader.parser();
-        let stream = match build_imported_page_stream(&page, &page_dict, parser, dict.clone(), self.compress)
-        {
-            Ok(s) => s,
+        let stream = match build_imported_page_stream(&page, parser, dict.clone(), self.compress) {
+            Ok(stream) => stream,
             Err(PdfError::LimitExceeded(msg)) => return Err(PdfError::LimitExceeded(msg)),
             Err(_) => {
                 let mut fallback_dict = dict;
@@ -629,6 +632,13 @@ impl Fpdi {
                 PdfStream::new(fallback_dict, Vec::new())
             }
         };
+        self.held_bytes = self.held_bytes.saturating_add(stream.data.len());
+        if self.held_bytes > self.limits.max_output_bytes {
+            return Err(PdfError::LimitExceeded(format!(
+                "streams held for the output exceed {} bytes",
+                self.limits.max_output_bytes
+            )));
+        }
 
         let external_links = if options.import_external_links {
             page.external_links(options.page_box)?
@@ -991,8 +1001,18 @@ impl Fpdi {
         if let Some(ref tpl_key) = self.current_template_key
             && let Some(tpl) = self.custom_templates.get_mut(tpl_key)
         {
+            let added = line.len() + 1;
             tpl.buffer.push_str(line);
             tpl.buffer.push('\n');
+            self.held_bytes = self.held_bytes.saturating_add(added);
+            if self.held_bytes > self.limits.max_output_bytes {
+                tpl.buffer.truncate(tpl.buffer.len() - added);
+                self.held_bytes -= added;
+                return Err(PdfError::LimitExceeded(format!(
+                    "streams held for the output exceed {} bytes",
+                    self.limits.max_output_bytes
+                )));
+            }
             return Ok(());
         }
         if self.closed {
@@ -1025,13 +1045,15 @@ impl Fpdi {
 
     /// Writes the finalized PDF document to a local file (`Fpdi::Output('F', $path)`).
     pub fn output_to_file(&mut self, path: impl AsRef<Path>) -> Result<()> {
-        let bytes = self.output()?;
-        fs::write(path, bytes)?;
+        if !self.closed {
+            self.output()?;
+        }
+        fs::write(path, &self.output_buffer)?;
         Ok(())
     }
 
     fn end_doc(&mut self) -> Result<()> {
-        let mut writer = PdfOutputWriter::new(self.limits.max_object_count);
+        let mut writer = PdfOutputWriter::new(self.limits.max_object_count, self.limits.max_output_bytes);
 
         // 1. Header
         writer.put_line(&format!("%PDF-{}.{}", self.pdf_version.0, self.pdf_version.1));
@@ -1190,23 +1212,30 @@ impl Fpdi {
                     Some(n) => n,
                     None => continue,
                 };
-                let src_obj = match parser.get_indirect_object(src_obj_num) {
-                    Ok(obj) => obj,
-                    Err(PdfError::CrossReference(_)) => {
-                        PdfIndirectObject::new(src_obj_num, 0, PdfValue::Null)
-                    }
+                let value = match parser.object_rc(src_obj_num) {
+                    Ok(object) => object.value.clone(),
+                    Err(PdfError::CrossReference(_)) => PdfValue::Null,
                     Err(e) => return Err(e),
                 };
                 writer.new_obj(Some(dest_num))?;
-                writer.write_pdf_value(&src_obj.value, obj_map, copy_queue)?;
+                writer.write_pdf_value(&value, obj_map, copy_queue)?;
                 if !matches!(
-                    src_obj.value,
+                    value,
                     PdfValue::Array(_) | PdfValue::Dictionary(_) | PdfValue::Token(_) | PdfValue::Stream(_)
                 ) {
                     writer.put_raw("\n");
                 }
                 writer.put_line("endobj");
             }
+        }
+        // The document is written: the streams it was built from are no longer needed.
+        self.held_bytes = 0;
+        for page in self.imported_pages.values_mut() {
+            page.stream.data = Vec::new();
+        }
+        for template in self.custom_templates.values_mut() {
+            template.buffer.clear();
+            template.buffer.shrink_to_fit();
         }
 
         // 7. Write Resource dictionary (object 2)
@@ -1252,6 +1281,7 @@ impl Fpdi {
         writer.put_line("endobj");
 
         // 10. Cross-reference table & trailer
+        writer.check_size()?;
         let xref_offset = writer.buf.len();
         let total_objs = writer.n;
         writer.put_line("xref");
@@ -1280,47 +1310,70 @@ impl Fpdi {
 
 fn build_imported_page_stream(
     page: &crate::reader::Page<'_>,
-    page_dict: &PdfDictionary,
     parser: &PdfParser,
     mut dict: PdfDictionary,
     compress: bool,
 ) -> Result<PdfStream> {
-    let contents_raw = match page_dict.get("Contents") {
-        Some(v) => v,
-        None => {
-            dict.insert("Length", PdfValue::Integer(0));
-            return Ok(PdfStream::new(dict, Vec::new()));
-        }
+    let empty = |dict: PdfDictionary| {
+        let mut dict = dict;
+        dict.insert("Length", PdfValue::Integer(0));
+        Ok(PdfStream::new(dict, Vec::new()))
     };
-    let contents = parser.resolve(contents_raw)?;
 
-    // Single-stream passthrough (matching FpdiTrait::importPage)
-    let single_stream = match &contents {
-        PdfValue::Stream(s) => Some(s.clone()),
-        PdfValue::Array(arr) if arr.len() == 1 => match parser.resolve(&arr[0])? {
-            PdfValue::Stream(s) => Some(s),
-            _ => None,
+    // PHP catches every FPDI exception from here on and imports the page with empty content.
+    let contents_value = match page.own_entry("Contents") {
+        Ok(Some(entry)) => match crate::reader::entry_value(&entry) {
+            Ok(value) => value.clone(),
+            Err(_) => return empty(dict),
+        },
+        _ => return empty(dict),
+    };
+    let contents = match parser.resolve_node(&contents_value) {
+        Ok(contents) => contents,
+        Err(PdfError::LimitExceeded(msg)) => return Err(PdfError::LimitExceeded(msg)),
+        Err(_) => return empty(dict),
+    };
+
+    // A single stream is passed through with its filters (FpdiTrait::importPage).
+    let only_item = match contents.value() {
+        PdfValue::Array(items) if items.len() == 1 => match parser.resolve_node(&items[0]) {
+            Ok(resolved) => Some(resolved),
+            Err(PdfError::LimitExceeded(msg)) => return Err(PdfError::LimitExceeded(msg)),
+            Err(_) => None,
         },
         _ => None,
     };
-
-    if let Some(s) = single_stream {
-        if let Some(filter) = s.dict.get("Filter")
+    let single_stream = match contents.value() {
+        PdfValue::Stream(stream) => Some(stream),
+        PdfValue::Array(items) if items.len() == 1 => {
+            match only_item.as_ref().map(|resolved| resolved.value()) {
+                Some(PdfValue::Stream(stream)) => Some(stream),
+                _ => None,
+            }
+        }
+        _ => None,
+    };
+    if let Some(stream) = single_stream {
+        if let Some(filter) = stream.dict.get("Filter")
             && !filter.is_null()
         {
             dict.insert("Filter", filter.clone());
         }
-        if let Some(dp) = s.dict.get("DecodeParms")
+        if let Some(dp) = stream.dict.get("DecodeParms")
             && !dp.is_null()
         {
             dict.insert("DecodeParms", dp.clone());
         }
-        dict.insert("Length", PdfValue::Integer(s.data.len() as i64));
-        return Ok(PdfStream::new(dict, s.data));
+        dict.insert("Length", PdfValue::Integer(stream.data.len() as i64));
+        return Ok(PdfStream::new(dict, stream.data.to_vec()));
     }
 
-    // Multiple streams: concatenate unfiltered content and re-compress if requested
-    let unfiltered = page.content_stream()?;
+    // Several streams: decode and join them, compressed again when asked for
+    let unfiltered = match page.content_stream() {
+        Ok(unfiltered) => unfiltered,
+        Err(PdfError::LimitExceeded(msg)) => return Err(PdfError::LimitExceeded(msg)),
+        Err(_) => return empty(dict),
+    };
     let final_bytes = if compress {
         dict.insert("Filter", PdfValue::Name("FlateDecode".to_owned()));
         zlib_compress(&unfiltered)?
@@ -1346,35 +1399,63 @@ struct PdfOutputWriter {
     n: u32,
     offsets: HashMap<u32, usize>,
     max_objects: usize,
+    max_bytes: usize,
+    /// Set once the output passed `max_bytes`; every later write does nothing.
+    too_large: bool,
 }
 
 impl PdfOutputWriter {
-    fn new(max_objects: usize) -> Self {
+    fn new(max_objects: usize, max_bytes: usize) -> Self {
         Self {
             buf: Vec::with_capacity(4096),
             n: 0,
             offsets: HashMap::new(),
             max_objects,
+            max_bytes,
+            too_large: false,
         }
     }
 
+    /// Appends bytes unless they would take the output past `max_bytes`.
+    fn append(&mut self, bytes: &[u8]) {
+        if self.too_large || self.buf.len() + bytes.len() > self.max_bytes {
+            self.too_large = true;
+            return;
+        }
+        self.buf.extend_from_slice(bytes);
+    }
+
     fn put_line(&mut self, s: &str) {
-        self.buf.extend_from_slice(s.as_bytes());
-        self.buf.push(b'\n');
+        let mut line = Vec::with_capacity(s.len() + 1);
+        line.extend_from_slice(s.as_bytes());
+        line.push(b'\n');
+        self.append(&line);
     }
 
     fn put_raw(&mut self, s: &str) {
-        self.buf.extend_from_slice(s.as_bytes());
+        self.append(s.as_bytes());
     }
 
     fn put_stream_bytes(&mut self, data: &[u8]) {
         self.put_line("stream");
-        self.buf.extend_from_slice(data);
-        self.buf.push(b'\n');
+        self.append(data);
+        self.append(b"\n");
         self.put_line("endstream");
     }
 
+    /// Fails once the output passed its size limit, so that writing stops there.
+    fn check_size(&self) -> Result<()> {
+        if self.too_large {
+            return Err(PdfError::LimitExceeded(format!(
+                "output PDF exceeds maximum size of {} bytes",
+                self.max_bytes
+            )));
+        }
+        Ok(())
+    }
+
     fn new_obj(&mut self, explicit: Option<u32>) -> Result<u32> {
+        self.check_size()?;
         let obj_num = match explicit {
             Some(num) => {
                 if num > self.n {

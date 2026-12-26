@@ -12,6 +12,10 @@ use crate::limits::ParserLimits;
 /// Default filename used by [`PdfMerger`] (`PDFMerger::$fileName = 'undefined.pdf'` in PHP).
 pub const DEFAULT_FILENAME: &str = "undefined.pdf";
 
+/// Pages one parsed page selection may name, ranges counted one page at a time. FPDI has no such
+/// limit; it keeps a selection from turning a short string into a list of any size.
+pub const MAX_SELECTED_PAGES: usize = 100_000;
+
 /// HTTP `Content-Disposition` kind for streaming or downloading a merged PDF.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -45,7 +49,17 @@ impl PageSelection {
             return Err(PdfError::Merger("page selection cannot be empty".to_owned()));
         }
 
-        let mut pages = Vec::new();
+        let mut pages: Vec<usize> = Vec::new();
+        let mut selected = 0usize;
+        let mut charge = |more: usize| -> Result<()> {
+            selected = selected.saturating_add(more);
+            if selected > MAX_SELECTED_PAGES {
+                return Err(PdfError::LimitExceeded(format!(
+                    "page selection \"{spec}\" names more than {MAX_SELECTED_PAGES} pages"
+                )));
+            }
+            Ok(())
+        };
         for part in trimmed.split(',') {
             let token = part.trim();
             if token.is_empty() {
@@ -67,14 +81,8 @@ impl PageSelection {
                         "invalid page range \"{token}\" (pages are 1-based and start <= end)"
                     )));
                 }
-                if end - start > 100_000 {
-                    return Err(PdfError::LimitExceeded(format!(
-                        "page range \"{token}\" exceeds maximum range span"
-                    )));
-                }
-                for p in start..=end {
-                    pages.push(p);
-                }
+                charge(end - start + 1)?;
+                pages.extend(start..=end);
             } else {
                 let p: usize = token
                     .parse()
@@ -82,6 +90,7 @@ impl PageSelection {
                 if p == 0 {
                     return Err(PdfError::Merger("page numbers must be 1-based (>= 1)".to_owned()));
                 }
+                charge(1)?;
                 pages.push(p);
             }
         }

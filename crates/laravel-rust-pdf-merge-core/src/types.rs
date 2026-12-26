@@ -2,6 +2,8 @@
 //!
 //! Ported from `setasign/fpdi` v2.6.12 (MIT License), `src/PdfParser/Type/*`.
 
+use std::collections::HashMap;
+
 use crate::error::{PdfError, Result};
 
 /// A PDF object value (`PdfType` hierarchy in `setasign/fpdi`).
@@ -46,13 +48,12 @@ impl PdfValue {
         }
     }
 
-    /// Returns this value as an `i64` if it is an integer (or exact integer real).
+    /// Returns this value as an `i64` if it is numeric, as PHP's `(int)` cast does: an integer as it
+    /// is, a real truncated toward zero (`PdfNumeric` in PHP holds an `int` or a `float`).
     pub fn as_i64(&self) -> Result<i64> {
         match self {
             Self::Integer(v) => Ok(*v),
-            Self::Real(v) if v.fract() == 0.0 && *v >= i64::MIN as f64 && *v <= i64::MAX as f64 => {
-                Ok(*v as i64)
-            }
+            Self::Real(v) if v.is_finite() && *v >= i64::MIN as f64 && *v <= i64::MAX as f64 => Ok(*v as i64),
             _ => Err(PdfError::Type("integer value expected".to_owned())),
         }
     }
@@ -112,17 +113,43 @@ impl PdfValue {
     }
 }
 
+/// Number of entries from which a dictionary keeps an index of its keys, so that lookups do not
+/// scan every entry (`PdfDictionary::create` in PHP relies on the array hash table).
+const INDEXED_FROM: usize = 16;
+
 /// An ordered PDF dictionary mapping name keys (without leading `/`) to [`PdfValue`].
-#[derive(Debug, Clone, Default, PartialEq)]
+///
+/// Keys are unique: inserting an existing key replaces its value and keeps its position, as an
+/// assignment to an existing key does in PHP.
+#[derive(Clone, Default)]
 pub struct PdfDictionary {
     entries: Vec<(String, PdfValue)>,
+    /// Position of each key in `entries`; kept from `INDEXED_FROM` entries on.
+    index: Option<HashMap<String, usize>>,
+}
+
+impl std::fmt::Debug for PdfDictionary {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_map()
+            .entries(self.entries.iter().map(|(k, v)| (k, v)))
+            .finish()
+    }
+}
+
+impl PartialEq for PdfDictionary {
+    fn eq(&self, other: &Self) -> bool {
+        self.entries == other.entries
+    }
 }
 
 impl PdfDictionary {
     /// Creates an empty dictionary.
     #[must_use]
     pub fn new() -> Self {
-        Self { entries: Vec::new() }
+        Self {
+            entries: Vec::new(),
+            index: None,
+        }
     }
 
     /// Creates a dictionary from a vector of `(key, value)` pairs.
@@ -135,35 +162,71 @@ impl PdfDictionary {
         dict
     }
 
+    /// Position of `key` in `entries`, if it is present.
+    pub(crate) fn position(&self, key: &str) -> Option<usize> {
+        match &self.index {
+            Some(index) => index.get(key).copied(),
+            None => self.entries.iter().position(|(k, _)| k == key),
+        }
+    }
+
+    fn build_index(&mut self) {
+        self.index = Some(
+            self.entries
+                .iter()
+                .enumerate()
+                .map(|(i, (k, _))| (k.clone(), i))
+                .collect(),
+        );
+    }
+
     /// Looks up a key, returning `None` if absent (`PdfDictionary::get` in PHP).
     #[must_use]
     pub fn get(&self, key: &str) -> Option<&PdfValue> {
-        self.entries.iter().rev().find(|(k, _)| k == key).map(|(_, v)| v)
+        self.position(key).map(|i| &self.entries[i].1)
     }
 
     /// Returns true if the key is present.
     #[must_use]
     pub fn contains_key(&self, key: &str) -> bool {
-        self.entries.iter().any(|(k, _)| k == key)
+        self.position(key).is_some()
     }
 
     /// Inserts or replaces an entry, preserving order for existing keys.
     pub fn insert(&mut self, key: impl Into<String>, value: PdfValue) {
         let key = key.into();
-        if let Some((_, existing)) = self.entries.iter_mut().find(|(k, _)| *k == key) {
-            *existing = value;
-        } else {
-            self.entries.push((key, value));
+        if let Some(pos) = self.position(&key) {
+            self.entries[pos].1 = value;
+            return;
         }
+        if self.index.is_none() && self.entries.len() >= INDEXED_FROM {
+            self.build_index();
+        }
+        if let Some(index) = &mut self.index {
+            index.insert(key.clone(), self.entries.len());
+        }
+        self.entries.push((key, value));
     }
 
     /// Removes a key if present and returns its value.
     pub fn remove(&mut self, key: &str) -> Option<PdfValue> {
-        if let Some(pos) = self.entries.iter().position(|(k, _)| k == key) {
-            Some(self.entries.remove(pos).1)
-        } else {
-            None
+        let pos = self.position(key)?;
+        let value = self.entries.remove(pos).1;
+        if let Some(index) = &mut self.index {
+            for position in index.values_mut() {
+                if *position > pos {
+                    *position -= 1;
+                }
+            }
+            index.remove(key);
         }
+        Some(value)
+    }
+
+    /// The `(key, value)` pair at `index`, as [`Self::position`] numbers them.
+    pub(crate) fn entry(&self, index: usize) -> (&str, &PdfValue) {
+        let (key, value) = &self.entries[index];
+        (key.as_str(), value)
     }
 
     /// Iterates over `(key, value)` pairs in insertion order.

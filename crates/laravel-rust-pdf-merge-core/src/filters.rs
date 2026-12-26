@@ -94,12 +94,13 @@ pub fn decode_lzw(data: &[u8], early_change: bool, max_bytes: usize) -> Result<V
 
     let early_offset: usize = usize::from(early_change);
 
-    while let Some(code) = next_lzw_code(data, &mut byte_ptr, &mut next_data, &mut next_bits, bits_to_get) {
-        if code == 257 {
-            break;
-        }
+    while let Some(code) = next_lzw_code(data, &mut byte_ptr, &mut next_data, &mut next_bits, bits_to_get)
+        && code != 257
+    {
         if code == 256 {
-            table = init_lzw_table();
+            // A clear code drops every entry above the first 258. Their buffers go with them,
+            // which costs nothing when clear codes follow each other.
+            table.truncate(258);
             bits_to_get = 9;
             prev_code = None;
             continue;
@@ -184,17 +185,22 @@ fn next_lzw_code(
     next_bits: &mut u32,
     bits_to_get: u32,
 ) -> Option<usize> {
-    while *next_bits < bits_to_get {
-        if *byte_ptr >= data.len() {
-            return None;
-        }
-        *next_data = (*next_data << 8) | u32::from(data[*byte_ptr]);
+    // As in PHP, a byte missing at the very end reads as zero.
+    if *byte_ptr >= data.len() {
+        return None;
+    }
+    *next_data = (*next_data << 8) | u32::from(data[*byte_ptr]);
+    *byte_ptr += 1;
+    *next_bits += 8;
+    if *next_bits < bits_to_get {
+        let byte = data.get(*byte_ptr).copied().unwrap_or(0);
         *byte_ptr += 1;
+        *next_data = (*next_data << 8) | u32::from(byte);
         *next_bits += 8;
     }
-    let mask = (1u32 << bits_to_get) - 1;
-    let code = (*next_data >> (*next_bits - bits_to_get)) & mask;
+    let code = (*next_data >> (*next_bits - bits_to_get)) & ((1u32 << bits_to_get) - 1);
     *next_bits -= bits_to_get;
+    *next_data &= (1u32 << *next_bits).wrapping_sub(1);
     Some(code as usize)
 }
 
@@ -359,7 +365,14 @@ pub fn encode_ascii_hex(data: &[u8], leave_eod: bool) -> String {
     out
 }
 
+/// Largest `/Columns` a predictor accepts.
+const MAX_PREDICTOR_COLUMNS: usize = 1 << 24;
+/// Largest `/Colors` a predictor accepts.
+const MAX_PREDICTOR_COLORS: usize = 64;
+
 /// Decodes TIFF (predictor 2) or PNG (predictors 10-15) stream predictors.
+///
+/// Takes 1, 2, 4, 8 or 16 bits per component; `/Colors` up to 64 and `/Columns` up to 16,777,216.
 pub fn decode_predictor(
     data: &[u8],
     predictor: i64,
@@ -371,30 +384,23 @@ pub fn decode_predictor(
     if predictor <= 1 {
         return Ok(data.to_vec());
     }
-    if colors == 0 || bits_per_component == 0 || columns == 0 {
-        return Err(PdfError::Filter(
-            "invalid predictor parameters (colors, bits_per_component, and columns must be > 0)".to_owned(),
-        ));
+    if colors == 0 || colors > MAX_PREDICTOR_COLORS || columns == 0 || columns > MAX_PREDICTOR_COLUMNS {
+        return Err(PdfError::Filter(format!(
+            "invalid predictor parameters (colors={colors}, columns={columns})"
+        )));
+    }
+    if !matches!(bits_per_component, 1 | 2 | 4 | 8 | 16) {
+        return Err(PdfError::Filter(format!(
+            "unsupported BitsPerComponent {bits_per_component}"
+        )));
     }
 
-    let bytes_per_pixel = colors
-        .checked_mul(bits_per_component)
-        .and_then(|v| v.checked_add(7))
-        .map(|v| v / 8)
-        .filter(|&v| v > 0)
-        .ok_or_else(|| PdfError::Filter("predictor bytes_per_pixel overflow".to_owned()))?;
-
-    let row_bytes = columns
-        .checked_mul(colors)
-        .and_then(|v| v.checked_mul(bits_per_component))
-        .and_then(|v| v.checked_add(7))
-        .map(|v| v / 8)
-        .filter(|&v| v > 0)
-        .ok_or_else(|| PdfError::Filter("predictor row_bytes overflow".to_owned()))?;
+    let bytes_per_pixel = (colors * bits_per_component).div_ceil(8);
+    let row_bytes = (columns * colors * bits_per_component).div_ceil(8);
 
     if predictor == 2 {
-        // TIFF Predictor 2 (horizontal differencing for 8-bit samples)
-        if bits_per_component != 8 {
+        // TIFF Predictor 2: horizontal differencing over 8-bit or 16-bit samples.
+        if bits_per_component != 8 && bits_per_component != 16 {
             return Err(PdfError::Filter(format!(
                 "TIFF predictor with {bits_per_component} bits per component is not supported"
             )));
@@ -406,18 +412,31 @@ pub fn decode_predictor(
         }
         let mut out = data.to_vec();
         for row in out.chunks_mut(row_bytes) {
-            for i in bytes_per_pixel..row.len() {
-                row[i] = row[i].wrapping_add(row[i - bytes_per_pixel]);
+            if bits_per_component == 8 {
+                for i in bytes_per_pixel..row.len() {
+                    row[i] = row[i].wrapping_add(row[i - bytes_per_pixel]);
+                }
+            } else {
+                let stride = bytes_per_pixel;
+                let mut i = stride;
+                while i + 1 < row.len() {
+                    let current = u16::from_be_bytes([row[i], row[i + 1]]);
+                    let previous = u16::from_be_bytes([row[i - stride], row[i - stride + 1]]);
+                    row[i..i + 2].copy_from_slice(&current.wrapping_add(previous).to_be_bytes());
+                    i += 2;
+                }
             }
         }
         return Ok(out);
     }
 
     if (10..=15).contains(&predictor) {
-        let stride = row_bytes
-            .checked_add(1)
-            .ok_or_else(|| PdfError::Filter("PNG predictor stride overflow".to_owned()))?;
-        let row_count = data.len() / stride;
+        if data.is_empty() {
+            return Ok(Vec::new());
+        }
+        // Each row is a filter byte followed by `row_bytes` bytes; the last may be shorter.
+        let stride = row_bytes + 1;
+        let row_count = data.len().div_ceil(stride);
         let expected_out = row_count
             .checked_mul(row_bytes)
             .ok_or_else(|| PdfError::Filter("PNG predictor output size overflow".to_owned()))?;
@@ -427,9 +446,11 @@ pub fn decode_predictor(
             )));
         }
 
-        let mut out = Vec::with_capacity(expected_out);
-        let mut prev_row = vec![0u8; row_bytes];
-        let mut curr_row = vec![0u8; row_bytes];
+        // A row buffer never needs more room than the data holds.
+        let row_len = row_bytes.min(data.len());
+        let mut out = Vec::new();
+        let mut prev_row = vec![0u8; row_len];
+        let mut curr_row = vec![0u8; row_len];
 
         for chunk in data.chunks(stride) {
             if chunk.len() < 2 {
@@ -496,11 +517,16 @@ fn paeth_predictor(a: u8, b: u8, c: u8) -> u8 {
     }
 }
 
-/// Applies every filter declared in `dict` (`/Filter` and `/DecodeParms`) to `raw_data`.
-pub fn decode_stream_filters(
+/// Applies every filter declared in `dict` (`/Filter` and `/DecodeParms`) to `raw_data`
+/// (`PdfStream::getUnfilteredStream`).
+///
+/// Charges what the filters produce to `decoded_bytes`, the count a parser keeps of everything it
+/// decoded in one document against [`ParserLimits::max_total_decompressed_bytes`].
+pub(crate) fn decode_stream_filters_counted(
     raw_data: &[u8],
     dict: &PdfDictionary,
     limits: &ParserLimits,
+    decoded_bytes: &mut u64,
 ) -> Result<Vec<u8>> {
     let filters: Vec<String> = match dict.get("Filter") {
         None | Some(PdfValue::Null) => return Ok(raw_data.to_vec()),
@@ -518,6 +544,13 @@ pub fn decode_stream_filters(
     if filters.is_empty() {
         return Ok(raw_data.to_vec());
     }
+    if filters.len() > limits.max_filter_chain_length {
+        return Err(PdfError::LimitExceeded(format!(
+            "stream filter chain ({}) exceeds maximum ({})",
+            filters.len(),
+            limits.max_filter_chain_length
+        )));
+    }
 
     let decode_parms: Vec<Option<&PdfDictionary>> = match dict.get("DecodeParms") {
         None | Some(PdfValue::Null) => Vec::new(),
@@ -532,31 +565,42 @@ pub fn decode_stream_filters(
         _ => Vec::new(),
     };
 
-    let mut current = raw_data.to_vec();
+    // The first filter reads `raw_data`; each later one the output of the one before.
+    let mut current: Option<Vec<u8>> = None;
     for (idx, filter) in filters.iter().enumerate() {
         let parm = decode_parms.get(idx).copied().flatten();
+        let input = current.as_deref().unwrap_or(raw_data);
+        let mut next: Option<Vec<u8>> = None;
         match filter.as_str() {
             "FlateDecode" | "Fl" => {
-                current = decode_flate(&current, limits.max_decompressed_stream_bytes)?;
-                if let Some(p) = parm {
-                    current = apply_decode_parms(&current, p, limits.max_decompressed_stream_bytes)?;
+                let mut decoded = decode_flate(input, limits.max_decompressed_stream_bytes)?;
+                if let Some(p) = parm
+                    && let Some(predicted) =
+                        apply_decode_parms(&decoded, p, limits.max_decompressed_stream_bytes)?
+                {
+                    decoded = predicted;
                 }
+                next = Some(decoded);
             }
             "LZWDecode" | "LZW" => {
                 let early_change = parm
                     .and_then(|p| p.get("EarlyChange"))
                     .and_then(|v| v.as_i64().ok())
                     != Some(0);
-                current = decode_lzw(&current, early_change, limits.max_decompressed_stream_bytes)?;
-                if let Some(p) = parm {
-                    current = apply_decode_parms(&current, p, limits.max_decompressed_stream_bytes)?;
+                let mut decoded = decode_lzw(input, early_change, limits.max_decompressed_stream_bytes)?;
+                if let Some(p) = parm
+                    && let Some(predicted) =
+                        apply_decode_parms(&decoded, p, limits.max_decompressed_stream_bytes)?
+                {
+                    decoded = predicted;
                 }
+                next = Some(decoded);
             }
             "ASCII85Decode" | "A85" => {
-                current = decode_ascii85(&current, limits.max_decompressed_stream_bytes)?;
+                next = Some(decode_ascii85(input, limits.max_decompressed_stream_bytes)?);
             }
             "ASCIIHexDecode" | "AHx" => {
-                current = decode_ascii_hex(&current, limits.max_decompressed_stream_bytes)?;
+                next = Some(decode_ascii_hex(input, limits.max_decompressed_stream_bytes)?);
             }
             "Crypt" => {
                 if let Some(p) = parm
@@ -567,20 +611,43 @@ pub fn decode_stream_filters(
                         "Crypt filter with /Name /{name}"
                     )));
                 }
+                // The Identity crypt filter leaves the data as it is.
             }
             other => {
                 return Err(PdfError::UnsupportedFilter(other.to_owned()));
             }
         }
+        if let Some(decoded) = next {
+            *decoded_bytes = decoded_bytes.saturating_add(decoded.len() as u64);
+            if *decoded_bytes > limits.max_total_decompressed_bytes as u64 {
+                return Err(PdfError::LimitExceeded(format!(
+                    "decoded streams of this document exceed {} bytes in total",
+                    limits.max_total_decompressed_bytes
+                )));
+            }
+            current = Some(decoded);
+        }
     }
 
-    Ok(current)
+    Ok(current.unwrap_or_else(|| raw_data.to_vec()))
 }
 
-fn apply_decode_parms(data: &[u8], parm: &PdfDictionary, max_bytes: usize) -> Result<Vec<u8>> {
+/// Applies every filter declared in `dict` (`/Filter` and `/DecodeParms`) to `raw_data`
+/// (`PdfStream::getUnfilteredStream`).
+pub fn decode_stream_filters(
+    raw_data: &[u8],
+    dict: &PdfDictionary,
+    limits: &ParserLimits,
+) -> Result<Vec<u8>> {
+    let mut decoded_bytes = 0;
+    decode_stream_filters_counted(raw_data, dict, limits, &mut decoded_bytes)
+}
+
+/// Applies the `/Predictor` of one `/DecodeParms` dictionary; returns `None` when there is none.
+fn apply_decode_parms(data: &[u8], parm: &PdfDictionary, max_bytes: usize) -> Result<Option<Vec<u8>>> {
     let predictor = parm.get("Predictor").and_then(|v| v.as_i64().ok()).unwrap_or(1);
     if predictor <= 1 {
-        return Ok(data.to_vec());
+        return Ok(None);
     }
     let colors = parm.get("Colors").and_then(|v| v.as_i64().ok()).unwrap_or(1);
     let bpc = parm
@@ -601,4 +668,5 @@ fn apply_decode_parms(data: &[u8], parm: &PdfDictionary, max_bytes: usize) -> Re
         columns as usize,
         max_bytes,
     )
+    .map(Some)
 }

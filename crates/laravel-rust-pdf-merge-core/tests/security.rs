@@ -78,14 +78,34 @@ fn security_input_size_cap_rejects_oversized_pdf() {
 }
 
 #[test]
-fn security_xref_entries_cap_rejects_inflated_subsection_count() {
+fn security_xref_entries_cap_counts_entries_that_exist() {
+    // FPDI reads the entries of a subsection only when an object is looked up, so a count far
+    // larger than the table costs nothing: the cross-reference parses, and only objects with an
+    // entry are found.
     let crafted = b"%PDF-1.4\nxref\n0 999999999\n0000000000 65535 f \ntrailer\n<< /Size 999999999 /Root 1 0 R >>\nstartxref\n9\n%%EOF\n";
     let parser =
         PdfParser::from_bytes_with_limits(crafted.to_vec(), ParserLimits::new().with_max_xref_entries(1000))
             .expect("parser");
+    let xref = parser
+        .cross_reference()
+        .expect("a declared count is only an upper bound");
+    assert!(xref.get_entry(1).is_none(), "no entry exists for object 1");
+    assert!(matches!(parser.catalog(), Err(PdfError::CrossReference(_))));
+
+    // The entries that do exist are counted.
+    let mut table = String::from("%PDF-1.4\nxref\n0 1002\n0000000000 65535 f \n");
+    for _ in 0..1001 {
+        table.push_str("0000000009 00000 n \n");
+    }
+    table.push_str("trailer\n<< /Size 1002 /Root 1 0 R >>\nstartxref\n9\n%%EOF\n");
+    let parser = PdfParser::from_bytes_with_limits(
+        table.into_bytes(),
+        ParserLimits::new().with_max_xref_entries(1000),
+    )
+    .expect("parser");
     let err = parser
         .cross_reference()
-        .expect_err("must reject huge xref subsection");
+        .expect_err("must reject more entries than the cap");
     assert!(matches!(err, PdfError::LimitExceeded(_)), "got {err:?}");
 }
 
