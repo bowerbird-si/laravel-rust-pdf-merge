@@ -406,7 +406,7 @@ impl PdfIndirectObject {
 /// A PDF stream consisting of a stream dictionary and raw (possibly filtered) bytes (`PdfStream`).
 ///
 /// FPDI reads the bytes of a stream only when they are asked for, so an object whose `endstream`
-/// is missing is read like any other; the error comes when its bytes are requested ([`Self::raw`]).
+/// is missing is read like any other; the error comes when its bytes are requested.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PdfStream {
     /// Stream dictionary containing `/Length`, optional `/Filter`, `/DecodeParms`, etc.
@@ -546,16 +546,20 @@ pub fn unescape_pdf_string(input: &[u8]) -> Vec<u8> {
                 i += 1;
             }
             b'0'..=b'9' => {
-                let mut val: u32 = u32::from(input[i] - b'0');
-                i += 1;
-                for _ in 0..2 {
-                    if i < n && input[i].is_ascii_digit() {
-                        val = val * 8 + u32::from(input[i] - b'0');
-                        i += 1;
-                    } else {
-                        break;
+                // Up to three digits, then PHP's `octdec` and `chr`: a digit above 7 counts for
+                // nothing, and the value is cut to a byte.
+                let end = (i + 3).min(n);
+                let taken = input[i..end]
+                    .iter()
+                    .take_while(|byte| byte.is_ascii_digit())
+                    .count();
+                let mut val = 0u32;
+                for &digit in &input[i..i + taken] {
+                    if digit <= b'7' {
+                        val = val * 8 + u32::from(digit - b'0');
                     }
                 }
+                i += taken;
                 out.push((val & 0xFF) as u8);
             }
             other => {
@@ -618,5 +622,32 @@ pub(crate) fn hex_nibble(b: u8) -> Option<u8> {
         b'a'..=b'f' => Some(b - b'a' + 10),
         b'A'..=b'F' => Some(b - b'A' + 10),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::unescape_pdf_string;
+
+    #[test]
+    fn an_octal_escape_is_read_as_fpdi_reads_it() {
+        // The bytes FPDI 2.6.12 gives, measured with PHP 8.5.12: up to three digits, and a digit
+        // above 7 counts for nothing.
+        for (text, bytes) in [
+            (r"\8", &b"\x00"[..]),
+            (r"\9", &b"\x00"[..]),
+            (r"\18", &b"\x01"[..]),
+            (r"\128", &b"\x0A"[..]),
+            (r"\90", &b"\x00"[..]),
+            (r"\912", &b"\x0A"[..]),
+            (r"\400", &b"\x00"[..]),
+            (r"\777", &b"\xFF"[..]),
+            (r"\53", &b"\x2B"[..]),
+            (r"\1234", &b"S4"[..]),
+            (r"\x41", &b"x41"[..]),
+            (r"\41x", &b"!x"[..]),
+        ] {
+            assert_eq!(unescape_pdf_string(text.as_bytes()), bytes, "{text:?}");
+        }
     }
 }
