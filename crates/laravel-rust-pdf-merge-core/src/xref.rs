@@ -526,7 +526,10 @@ fn fixed_table_entries(
     limits: &ParserLimits,
     total_entries_seen: &mut usize,
 ) -> Result<Vec<(u32, XrefEntry)>> {
-    let mut offsets: HashMap<u32, XrefEntry> = HashMap::new();
+    // In table order, an object number once: PHP takes an object from the first subsection
+    // that lists it.
+    let mut decided: HashSet<u32> = HashSet::new();
+    let mut entries = Vec::new();
     for (base, start_object, entry_count) in subsections {
         for i in 0..*entry_count {
             let Some(at) = usize::try_from(*base as i128 + i128::from(i) * 20).ok() else {
@@ -543,25 +546,28 @@ fn fixed_table_entries(
                     limits.max_xref_entries
                 )));
             }
+            let Some(obj_num) = start_object.checked_add(i).and_then(|n| u32::try_from(n).ok()) else {
+                continue;
+            };
+            if !decided.insert(obj_num) {
+                continue;
+            }
             // PHP treats every entry as in use unless its flag byte is "f".
             if line[17] == b'f' {
                 continue;
             }
-            let Some(obj_num) = start_object.checked_add(i).and_then(|n| u32::try_from(n).ok()) else {
-                continue;
-            };
             let offset_text = String::from_utf8_lossy(&line[0..10]).into_owned();
             let generation_text = String::from_utf8_lossy(&line[11..16]).into_owned();
-            offsets.insert(
+            entries.push((
                 obj_num,
                 XrefEntry::Uncompressed {
                     offset: entry_offset(php_int_prefix(&offset_text), data.len()),
                     generation: u16::try_from(php_int_prefix(&generation_text)).unwrap_or(0),
                 },
-            );
+            ));
         }
     }
-    Ok(offsets.into_iter().collect())
+    Ok(entries)
 }
 
 /// The position an entry's offset field names: negative ones count from the end of the document.
@@ -598,7 +604,8 @@ fn read_line_xref_table(
     let only_ending = (endings.len() == 1).then(|| endings[0]);
 
     let mut current_obj: i64 = 0;
-    let mut offsets: HashMap<u32, XrefEntry> = HashMap::new();
+    // In table order: PHP's LineReader stores the last entry for an object.
+    let mut offsets: Vec<(u32, XrefEntry)> = Vec::new();
     for line in split_lines(xref_text, only_ending) {
         let line = php_trim(line);
         if line.is_empty() {
@@ -618,13 +625,13 @@ fn read_line_xref_table(
                     ))));
                 }
                 if let Ok(obj_num) = u32::try_from(current_obj) {
-                    offsets.insert(
+                    offsets.push((
                         obj_num,
                         XrefEntry::Uncompressed {
                             offset: entry_offset(php_int_prefix(&text(first)), data.len()),
                             generation: u16::try_from(php_int_prefix(&text(second))).unwrap_or(0),
                         },
-                    );
+                    ));
                 }
                 current_obj = current_obj.saturating_add(1);
             }
@@ -641,7 +648,7 @@ fn read_line_xref_table(
     let trailer = parse_trailer_dict(data, rel_trailer, limits)?;
     Ok(XrefSection {
         trailer,
-        entries: offsets.into_iter().collect(),
+        entries: offsets,
         fixed: None,
     })
 }
