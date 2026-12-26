@@ -12,7 +12,7 @@ Common `PdfError` variants returned while parsing, importing, or merging PDFs, w
 
 - **Symptom:** Parsing or merging a large or complex PDF fails with `security limit exceeded: ...`.
 - **Cause:** The document tripped one of the default [`ParserLimits`](security.md#built-in-protections-and-limits) (for example, `max_input_bytes`, `max_decompressed_stream_bytes`, `max_nested_object_level`, `max_xref_entries`, or `max_object_count`).
-- **Fix:** Verify the file is legitimate and not a decompression bomb or malformed file. For trusted large documents, raise the specific limit via `ParserLimits` or the corresponding `PDF_MERGE_MAX_*` environment variable.
+- **Fix:** Verify the file is legitimate and not a decompression bomb or malformed file. For trusted large documents, raise the specific limit with `ParserLimits`, or, for the five limits the Laravel adapter reads from the environment, with their `PDF_MERGE_MAX_*` variable.
 
 ## `PdfError::CycleDetected`
 
@@ -23,13 +23,13 @@ Common `PdfError` variants returned while parsing, importing, or merging PDFs, w
 ## `PdfError::UnsupportedFilter`
 
 - **Symptom:** Reading a stream fails with `unsupported stream filter: ...`.
-- **Cause:** A content or object stream uses a filter outside `FlateDecode` (`Fl`), `LZWDecode` (`LZW`), `ASCII85Decode` (`A85`), `ASCIIHexDecode` (`AHx`), and `Crypt` (`/Identity`), such as `JBIG2Decode` or `JPXDecode` inside a page content stream.
+- **Cause:** A stream that has to be decoded uses a filter outside `FlateDecode` (`Fl`), `LZWDecode` (`LZW`), `ASCII85Decode` (`A85`) and `ASCIIHexDecode` (`AHx`), such as `DCTDecode` or `JPXDecode` in a page's content. A `Crypt` filter passes its data through unchanged, as in FPDI, except `/Name /Identity`, which FPDI reports as unsupported.
 - **Fix:** Note that single-stream pages are passed through verbatim during `import_page` without decoding; image XObjects (`DCTDecode`, `JPXDecode`, etc.) referenced in `/Resources` are also copied verbatim. This error occurs only when a multi-stream page content stream or an object/xref stream uses an unsupported filter.
 
 ## `PdfError::InvalidArgument`
 
 - **Symptom:** `import_page`, `get_template_size`, `use_template`, `download`, or `stream` fails with `invalid argument: ...`.
-- **Cause:** Common triggers include calling `import_page` before `set_source_bytes`/`set_source_file`, passing a 0 or out-of-range page number, passing width or height `<= 0`, passing a rotation not divisible by 90, or setting a filename containing `\r`, `\n`, `/`, or `\`.
+- **Cause:** Common triggers include calling `import_page` before `set_source_bytes`/`set_source_file`, passing a 0 or out-of-range page number, passing width or height `<= 0`, passing a rotation not divisible by 90, or setting a filename containing `\r`, `\n`, `/`, or `\`. It is also what a page box of infinite width or height gives, with the message `width or height parameter needs to be larger than zero`: FPDI imports such a page with an infinite width.
 - **Fix:** Remember that PDF page numbers are 1-based (`1..=page_count`), template dimensions must be strictly positive, and filenames passed to `set_file_name` must be plain basenames without control characters.
 
 ## `PdfError::Merger("no PDFs to merge")`

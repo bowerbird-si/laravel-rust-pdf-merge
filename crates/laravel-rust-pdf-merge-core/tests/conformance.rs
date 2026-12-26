@@ -287,7 +287,7 @@ fn assert_output_matches_oracle(pdf_bytes: &[u8], expected: &Value, case_id: &st
         for (lidx, exp_l) in exp_links.iter().enumerate() {
             let act_l = &act_links[lidx];
             assert_eq!(
-                act_l.uri,
+                String::from_utf8_lossy(&act_l.uri),
                 exp_l["uri"].as_str().expect("uri"),
                 "{case_id}: page {page_num} link {lidx} URI"
             );
@@ -616,7 +616,7 @@ fn conformance_reader_and_pages_match_php_fixtures() {
                     assert_eq!(act_links.len(), exp_links.len(), "{id} p{pnum}");
                     for (li, exp_l) in exp_links.iter().enumerate() {
                         assert_eq!(
-                            act_links[li].uri,
+                            String::from_utf8_lossy(&act_links[li].uri),
                             exp_l["uri"].as_str().expect("uri"),
                             "{id} p{pnum} l{li}"
                         );

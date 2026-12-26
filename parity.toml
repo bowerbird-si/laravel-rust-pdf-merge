@@ -104,6 +104,7 @@ upstream = "CrossReference + FixedReader (20-byte xref tables, subsections, free
 status = "covered"
 core = true
 tests = [
+  "crates/laravel-rust-pdf-merge-core/tests/security.rs::an_object_that_two_subsections_list_is_read_from_the_first",
   "crates/laravel-rust-pdf-merge-core/tests/conformance.rs::conformance_parser_and_xref_match_php_fixtures",
   "conformance/cases/parser_xref.json#xref-fixed-table",
   "conformance/cases/parser_xref.json#xref-shifted-subsection",
@@ -136,6 +137,7 @@ upstream = "CrossReference::checkForEncryption() rejects encrypted PDFs with /En
 status = "covered"
 core = true
 tests = [
+  "crates/laravel-rust-pdf-merge-core/tests/security.rs::an_encrypted_document_is_refused_and_a_signed_one_is_imported_unsigned",
   "crates/laravel-rust-pdf-merge-core/tests/conformance.rs::conformance_parser_and_xref_match_php_fixtures",
   "conformance/cases/parser_xref.json#xref-encrypted-rejected",
 ]
@@ -234,6 +236,7 @@ upstream = "PdfStream /DecodeParms /Predictor (TIFF 2 and PNG 10-15; free FPDI r
 status = "diverged"
 reason = "Free setasign/fpdi v2.6.12 throws IMPLEMENTED_IN_FPDI_PDF_PARSER when /Predictor > 1; this port decodes TIFF Predictor 2 and PNG Predictors 10-15 natively."
 tests = [
+  "crates/laravel-rust-pdf-merge-core/tests/security.rs::a_content_stream_that_is_passed_through_keeps_its_decode_parms",
   "crates/laravel-rust-pdf-merge-core/tests/security.rs::predictors_tiff_and_png_all_filters_decode_accurately",
   "crates/laravel-rust-pdf-merge-core/tests/security.rs::security_compressed_xref_and_object_stream_import_roundtrip",
 ]
@@ -313,6 +316,7 @@ id = "reader.external_links"
 upstream = "Page::getExternalLinks() (URI link annotations, normalized Rect and QuadPoints, flattened dicts)"
 status = "covered"
 tests = [
+  "crates/laravel-rust-pdf-merge-core/tests/security.rs::a_link_uri_is_written_as_the_document_holds_it",
   "crates/laravel-rust-pdf-merge-core/tests/conformance.rs::conformance_reader_and_pages_match_php_fixtures",
   "conformance/cases/reader_pages.json#page-external-links-normal-and-rotated",
 ]

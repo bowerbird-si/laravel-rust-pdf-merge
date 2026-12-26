@@ -108,3 +108,6 @@ Every `diverged` row in [`parity.toml`](../parity.toml) is listed below:
 4. **PHP writer adapters (`fpdi.php_writer_backends`):** PHP's `Tcpdf\Fpdi` and `Tfpdf\Fpdi` classes adapt PHP PDF libraries and do not apply in Rust. This crate ships its own native minimal PDF writer matching `setasign/fpdf` 1.9.0 output.
 5. **Duplex merge blank-page insertion (`merger.duplex_merge`):** `webklex/laravel-pdfmerger` 1.3.2 accesses the protected property `FPDF::$page` inside `doMerge()`, which throws a PHP `Error` on FPDF 1.8+/1.9. This crate implements the documented duplex blank-page behaviour using `page_no() % 2`.
 6. **Memory-only `add_bytes` and sanitized HTTP headers:** `add_bytes` keeps PDFs in memory rather than creating temporary files under `storage_path('tmp/...')`, and `stream`/`download` reject CR/LF control characters and path separators in filenames.
+7. **`/DecodeParms` of a content stream that is kept as it is:** a page with one content stream keeps that stream, compressed as it is. FPDI copies its `/Filter` and leaves `/DecodeParms` out, so that a stream with a predictor in it no longer decodes in the document FPDI writes. This crate copies both.
+
+What is the same in PHP, and what is not, is in the [README](../README.md#differences-from-php): encrypted and signed documents, the limits of this port, and the bytes of the document written.

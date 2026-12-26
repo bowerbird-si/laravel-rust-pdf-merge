@@ -287,8 +287,9 @@ pub struct ExternalLink {
     pub rect: Rectangle,
     /// Optional flattened quad points `(x1, y1, ...)` normalized to the imported page boundary.
     pub quad_points: Vec<f64>,
-    /// Target URI bytes/string.
-    pub uri: String,
+    /// The URI as the document holds it, a byte string: UTF-8 in most documents, UTF-16BE with a
+    /// byte-order mark in others. FPDI writes these bytes unchanged, and so does the port.
+    pub uri: Vec<u8>,
     /// Additional flattened annotation dictionary entries (e.g. `Border`, `C`, `F`, `H`).
     pub extra_entries: PdfDictionary,
 }
@@ -636,7 +637,7 @@ impl<'a> Page<'a> {
             PdfValue::HexString(hex) => php_hex2bin(hex)?,
             _ => return None,
         };
-        let uri = String::from_utf8_lossy(&uri_bytes).into_owned();
+        let uri = uri_bytes;
 
         let rect_value = resolve_opt(parser, annot.get("Rect")?)?;
         let rect_value = rect_value.value();

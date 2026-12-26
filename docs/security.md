@@ -13,20 +13,24 @@ Every parser entry point enforces [`ParserLimits`](../design/threat-model.md):
 | Bound | Default | Protects against |
 | --- | --- | --- |
 | `max_input_bytes` | 64 MiB | Oversized raw PDF buffers |
-| `max_decompressed_stream_bytes` | 32 MiB | Zlib, LZW, ASCII85, and multi-stream decompression bombs |
+| `max_decompressed_stream_bytes` | 32 MiB | A compression bomb in one stream, with any filter and at every stage of a chain of filters |
+| `max_total_decompressed_bytes` | 128 MiB | Many streams that each stay under the limit above, in one document |
 | `max_nested_object_level` | 20 | Stack overflow from deeply nested arrays and dictionaries |
 | `max_nested_objects_count` | 50,000 | CPU exhaustion from massive direct collections |
-| `max_indirect_ref_depth` | 64 | Long indirect reference chains (combined with cycle detection) |
-| `max_xref_chain_depth` | 128 | Long or cyclic `/Prev` and `/XRefStm` chains |
-| `max_xref_entries` | 500,000 | Memory exhaustion from inflated xref `/Size` or `/Index` headers |
+| `max_xref_entries` | 500,000 | Memory exhaustion from a cross-reference table with very many entries |
 | `max_object_count` | 500,000 | Unbounded object parsing or resource graph copying |
-| `max_page_tree_depth` | 128 | Deep or cyclic `/Pages` and `/Parent` trees |
-| `max_pages` | 100,000 | Inflated `/Pages /Count` declarations |
+| `max_object_stream_objects` | 10,000 | An object stream whose `/N` is above the limit |
+| `max_output_bytes` | 256 MiB | A small document whose pages share one large content stream or one large `/Resources` dictionary, which are written once per page |
+| `max_pages` | 100,000 | A page tree with more pages than the limit |
+| `trailer_search_length` | 5500 bytes | The window at the end of the document in which `startxref` is looked for |
+
+FPDI has four of these limits: `max_decompressed_stream_bytes`, `max_nested_object_level`, `max_nested_objects_count` and `trailer_search_length` have the values of `setasign/fpdi` 2.6.12. The other seven are this port's own, and they are why a document can be refused here that PHP merges. `max_xref_entries` counts the entries that exist, as FPDI reads them: a `/Size` far larger than the table costs nothing.
 
 Additional safeguards:
 
-- **Cycle detection:** Cyclic `/Prev` offsets, cyclic `/Pages` or `/Parent` nodes, and cyclic indirect references return `PdfError::CycleDetected`.
-- **Encrypted PDFs:** Documents with a trailer `/Encrypt` entry return `PdfError::Encrypted` before reading page contents.
+- **Cycle detection:** Cyclic `/Prev` offsets, cyclic `/Pages` or `/Parent` nodes, and cyclic indirect references return `PdfError::CycleDetected`. Page trees and cross-reference chains are walked without recursion, so depth alone is no risk.
+- **Encrypted PDFs:** Documents with a trailer `/Encrypt` entry return `PdfError::Encrypted` before reading page contents, as FPDI throws `CrossReferenceException::ENCRYPTED`. The port does not decrypt.
+- **Signed PDFs:** a signature is not encryption. The pages are imported, their URI links are kept, and the merged document is unsigned: the port writes no `/AcroForm`, no `/Sig` and no `/ByteRange`, as FPDI writes none. Sign the merged document again where it has to be signed.
 - **No temporary files:** `PdfMerger::add_bytes` keeps input PDFs strictly in memory.
 - **Safe HTTP filenames:** `validate_filename` and `content_disposition` reject CR/LF control characters and path separators (`/` and `\`), preventing HTTP response splitting in `stream()` and `download()`.
 

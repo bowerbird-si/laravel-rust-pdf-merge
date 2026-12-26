@@ -296,7 +296,7 @@ struct PageLinkData {
     y_pt: f64,
     w_pt: f64,
     h_pt: f64,
-    uri: String,
+    uri: Vec<u8>,
     extra_entries: PdfDictionary,
     quad_points: Vec<f64>,
     object_number: u32,
@@ -1123,10 +1123,10 @@ impl Fpdi {
                     link.y_pt - link.h_pt
                 );
                 writer.put_raw(&format!("<</Type /Annot /Subtype /Link /Rect [{rect}]"));
-                writer.put_line(&format!(
-                    "/A <</S /URI /URI ({})>>",
-                    fpdf_escape_string(&link.uri)
-                ));
+                // FPDI writes the URI as the document holds it (`FpdfTrait::_putlinks`).
+                writer.put_raw("/A <</S /URI /URI (");
+                writer.append(&fpdf_escape_bytes(&link.uri));
+                writer.put_line(")>>");
                 for (k, v) in link.extra_entries.iter() {
                     writer.put_raw(&format!("/{k} "));
                     writer.write_direct_value(v)?;
@@ -1647,7 +1647,8 @@ impl PdfOutputWriter {
     }
 }
 
-/// The current date and time in UTC, as PHP's `date('YmdHis')` formats it.
+/// The current date and time in UTC, as FPDF writes the creation date: PHP's `date('YmdHisO')`,
+/// which ends in the offset from UTC.
 fn utc_date_and_time() -> String {
     let seconds = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1655,7 +1656,7 @@ fn utc_date_and_time() -> String {
     let (year, month, day) = civil_from_days((seconds / 86_400) as i64);
     let time = seconds % 86_400;
     format!(
-        "D:{year:04}{month:02}{day:02}{:02}{:02}{:02}",
+        "D:{year:04}{month:02}{day:02}{:02}{:02}{:02}+00'00'",
         time / 3600,
         (time % 3600) / 60,
         time % 60
@@ -1697,13 +1698,19 @@ fn format_pdf_real(v: f64) -> String {
 }
 
 fn fpdf_escape_string(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for ch in s.chars() {
-        match ch {
-            '\\' => out.push_str("\\\\"),
-            '(' => out.push_str("\\("),
-            ')' => out.push_str("\\)"),
-            '\r' => out.push_str("\\r"),
+    String::from_utf8_lossy(&fpdf_escape_bytes(s.as_bytes())).into_owned()
+}
+
+/// Escapes what FPDF's `_escape` escapes in a literal string: a backslash, both parentheses
+/// and a carriage return.
+fn fpdf_escape_bytes(s: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(s.len());
+    for &b in s {
+        match b {
+            b'\\' => out.extend_from_slice(b"\\\\"),
+            b'(' => out.extend_from_slice(b"\\("),
+            b')' => out.extend_from_slice(b"\\)"),
+            b'\r' => out.extend_from_slice(b"\\r"),
             other => out.push(other),
         }
     }
@@ -1726,7 +1733,7 @@ fn fpdf_text_string(s: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::civil_from_days;
+    use super::{civil_from_days, utc_date_and_time};
 
     #[test]
     fn days_since_1970_give_the_calendar_date() {
@@ -1734,5 +1741,13 @@ mod tests {
         assert_eq!(civil_from_days(11_016), (2000, 2, 29));
         assert_eq!(civil_from_days(20_813), (2026, 12, 26));
         assert_eq!(civil_from_days(-1), (1969, 12, 31));
+    }
+
+    #[test]
+    fn the_creation_date_has_the_form_fpdf_writes() {
+        let date = utc_date_and_time();
+        assert_eq!(date.len(), "D:20261226210059+00'00'".len(), "{date}");
+        assert!(date.starts_with("D:20") && date.ends_with("+00'00'"), "{date}");
+        assert!(date[2..16].bytes().all(|byte| byte.is_ascii_digit()), "{date}");
     }
 }
