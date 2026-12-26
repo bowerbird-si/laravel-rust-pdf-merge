@@ -2,7 +2,7 @@
 //!
 //! Ported from `setasign/fpdi` v2.6.12 (MIT License), `src/PdfParser/PdfParser.php`.
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, Ref, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -139,24 +139,34 @@ impl PdfParser {
         Ok((offset, line))
     }
 
-    /// Returns the parsed [`CrossReference`] (`PdfParser::getCrossReference` in PHP).
+    /// Returns a copy of the parsed [`CrossReference`] (`PdfParser::getCrossReference` in PHP).
+    ///
+    /// A document with many objects has a table with as many entries, so reading an object
+    /// takes the two values it needs from the table in place instead of going through here.
     pub fn cross_reference(&self) -> Result<CrossReference> {
-        if let Some(xref) = self.xref.borrow().clone() {
-            return Ok(xref);
+        Ok(self.xref()?.clone())
+    }
+
+    /// The cross-reference table, parsed once.
+    ///
+    /// The borrow is shared: a nested read of the table takes the same kind. Drop the borrow
+    /// before reading an object, since that reads the table again.
+    fn xref(&self) -> Result<Ref<'_, CrossReference>> {
+        if self.xref.borrow().is_none() {
+            let (header_offset, _) = self.resolve_file_header()?;
+            let mut decoded_bytes = self.decoded_bytes.get();
+            let parsed = CrossReference::parse(
+                &self.data,
+                header_offset,
+                &self.limits,
+                &self.stream_scans,
+                &mut decoded_bytes,
+            );
+            self.decoded_bytes.set(decoded_bytes);
+            *self.xref.borrow_mut() = Some(parsed?);
         }
-        let (header_offset, _) = self.resolve_file_header()?;
-        let mut decoded_bytes = self.decoded_bytes.get();
-        let parsed = CrossReference::parse(
-            &self.data,
-            header_offset,
-            &self.limits,
-            &self.stream_scans,
-            &mut decoded_bytes,
-        );
-        self.decoded_bytes.set(decoded_bytes);
-        let parsed = parsed?;
-        *self.xref.borrow_mut() = Some(parsed.clone());
-        Ok(parsed)
+        Ref::filter_map(self.xref.borrow(), Option::as_ref)
+            .map_err(|_| PdfError::CrossReference("cross-reference table is missing".to_owned()))
     }
 
     /// Returns the PDF version as `(major, minor)` (`PdfParser::getPdfVersion` in PHP).
@@ -190,10 +200,14 @@ impl PdfParser {
 
     /// Returns the document catalog dictionary (`PdfParser::getCatalog` in PHP).
     pub fn catalog(&self) -> Result<PdfDictionary> {
-        let xref = self.cross_reference()?;
         // Without /Root there is only null to resolve, which is no dictionary either.
-        let root_val = xref.trailer().get("Root").unwrap_or(&PdfValue::Null);
-        match self.resolve_node(root_val)?.value() {
+        let root_val = self
+            .xref()?
+            .trailer()
+            .get("Root")
+            .cloned()
+            .unwrap_or(PdfValue::Null);
+        match self.resolve_node(&root_val)?.value() {
             PdfValue::Dictionary(d) => Ok(d.clone()),
             _ => Err(PdfError::Type("dictionary value expected".to_owned())),
         }
@@ -258,9 +272,13 @@ impl PdfParser {
         active_objects: &mut HashSet<u32>,
         for_length: bool,
     ) -> Result<Rc<PdfIndirectObject>> {
-        let xref = self.cross_reference()?;
-        let entry = xref
-            .get_entry(object_number)
+        // The entry and the header offset are copied first: nothing stays borrowed from the
+        // table while the object, and whatever its `/Length` refers to, are read.
+        let (entry, header_offset) = {
+            let xref = self.xref()?;
+            (xref.get_entry(object_number), xref.effective_header_offset)
+        };
+        let entry = entry
             .ok_or_else(|| PdfError::CrossReference(format!("object (id:{object_number}) not found")))?;
         let not_found = |reason: &str| {
             PdfError::CrossReference(format!(
@@ -270,7 +288,7 @@ impl PdfParser {
 
         match entry {
             XrefEntry::Uncompressed { offset, .. } => {
-                let abs_offset = offset.saturating_add(xref.effective_header_offset);
+                let abs_offset = offset.saturating_add(header_offset);
                 if abs_offset >= self.data.len() {
                     return Err(not_found(&offset.to_string()));
                 }
@@ -396,7 +414,7 @@ impl PdfParser {
 
         // PDF 32000-1 7.5.7: an object stream shall not itself be stored in an object stream.
         let entry = self
-            .cross_reference()?
+            .xref()?
             .get_entry(obj_stm_num)
             .ok_or_else(|| PdfError::CrossReference(format!("object (id:{obj_stm_num}) not found")))?;
         if !matches!(entry, XrefEntry::Uncompressed { .. }) {
@@ -587,10 +605,10 @@ impl PdfParser {
             }
             PdfValue::Array(arr) => {
                 let mut out = Vec::with_capacity(arr.len());
-                for item in arr {
+                for item in arr.iter() {
                     out.push(self.flatten_guarded(item, visited, depth + 1, budget)?);
                 }
-                Ok(PdfValue::Array(out))
+                Ok(PdfValue::Array(out.into()))
             }
             PdfValue::Stream(_) => Err(PdfError::Type(
                 "stream object cannot be flattened to a direct object".to_owned(),

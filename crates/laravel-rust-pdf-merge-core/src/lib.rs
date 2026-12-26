@@ -54,7 +54,7 @@ pub use merger::{
 pub use parser::PdfParser;
 pub use reader::{ExternalLink, GraphicsState, Matrix2D, Page, PageBoundary, PdfReader, Rectangle};
 pub use types::{
-    PdfDictionary, PdfIndirectObject, PdfIndirectRef, PdfStream, PdfValue, escape_pdf_name,
+    PdfArray, PdfDictionary, PdfIndirectObject, PdfIndirectRef, PdfStream, PdfValue, escape_pdf_name,
     escape_pdf_string, unescape_pdf_name, unescape_pdf_string,
 };
 pub use xref::{CrossReference, XrefEntry};

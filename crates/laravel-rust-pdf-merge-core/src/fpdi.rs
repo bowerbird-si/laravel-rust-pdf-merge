@@ -608,14 +608,17 @@ impl Fpdi {
         if a != 1.0 || b != 0.0 || c != 0.0 || d != 1.0 || e != 0.0 || f != 0.0 {
             dict.insert(
                 "Matrix",
-                PdfValue::Array(vec![
-                    PdfValue::Real(a),
-                    PdfValue::Real(b),
-                    PdfValue::Real(c),
-                    PdfValue::Real(d),
-                    PdfValue::Real(e),
-                    PdfValue::Real(f),
-                ]),
+                PdfValue::Array(
+                    vec![
+                        PdfValue::Real(a),
+                        PdfValue::Real(b),
+                        PdfValue::Real(c),
+                        PdfValue::Real(d),
+                        PdfValue::Real(e),
+                        PdfValue::Real(f),
+                    ]
+                    .into(),
+                ),
             );
         }
 
@@ -1591,7 +1594,7 @@ impl PdfOutputWriter {
             }
             PdfValue::Array(items) => {
                 self.put_raw("[");
-                for entry in items {
+                for entry in items.iter() {
                     self.write_pdf_value(entry, object_map, copy_queue)?;
                 }
                 self.put_line("]");

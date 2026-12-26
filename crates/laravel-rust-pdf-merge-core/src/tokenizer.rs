@@ -8,7 +8,8 @@ use std::cell::Cell;
 use crate::error::{PdfError, Result};
 use crate::limits::ParserLimits;
 use crate::types::{
-    PdfDictionary, PdfIndirectObject, PdfIndirectRef, PdfStream, PdfValue, escape_pdf_name, unescape_pdf_name,
+    PdfArray, PdfDictionary, PdfIndirectObject, PdfIndirectRef, PdfStream, PdfValue, escape_pdf_name,
+    unescape_pdf_name,
 };
 
 /// Returns true if `b` is a PDF whitespace byte (PDF 32000-1 Table 1).
@@ -437,7 +438,7 @@ impl<'a> SliceTokenizer<'a> {
         level: usize,
         value_count: &mut usize,
         resolve_length: &mut F,
-    ) -> Result<Option<Vec<PdfValue>>>
+    ) -> Result<Option<PdfArray>>
     where
         F: FnMut(&PdfDictionary) -> Result<Option<usize>>,
     {
@@ -455,7 +456,7 @@ impl<'a> SliceTokenizer<'a> {
             };
             items.push(val);
         }
-        Ok(Some(items))
+        Ok(Some(items.into()))
     }
 
     /// Parses `<< /Key value ... >>` (`PdfDictionary::parse` in PHP).

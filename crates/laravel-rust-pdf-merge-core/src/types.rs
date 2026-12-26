@@ -3,6 +3,7 @@
 //! Ported from `setasign/fpdi` v2.6.12 (MIT License), `src/PdfParser/Type/*`.
 
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use crate::error::{PdfError, Result};
 
@@ -25,7 +26,7 @@ pub enum PdfValue {
     /// PDF hexadecimal string raw content between `<` and `>` (`PdfHexString`).
     HexString(String),
     /// PDF array (`PdfArray`).
-    Array(Vec<PdfValue>),
+    Array(PdfArray),
     /// PDF dictionary (`PdfDictionary`).
     Dictionary(PdfDictionary),
     /// PDF stream (`PdfStream`).
@@ -117,28 +118,128 @@ impl PdfValue {
 /// scan every entry (`PdfDictionary::create` in PHP relies on the array hash table).
 const INDEXED_FROM: usize = 16;
 
+/// The entries of a dictionary or the items of an array.
+///
+/// A clone shares them, and the first change on either side copies them, so that clones stay
+/// independent values. Pages that inherit one large dictionary, or share one large array or
+/// stream, then hold it once, as PHP's objects and copy-on-write arrays do: a deep copy per page
+/// would let a small document grow with pages times the size of what they share.
+#[derive(Clone)]
+struct Shared<T>(Rc<T>);
+
+impl<T: Default> Default for Shared<T> {
+    fn default() -> Self {
+        Self(Rc::new(T::default()))
+    }
+}
+
+impl<T: Clone> Shared<T> {
+    /// The entries for change: a copy, once, while another clone holds them.
+    fn make_mut(&mut self) -> &mut T {
+        Rc::make_mut(&mut self.0)
+    }
+}
+
+impl<T> std::ops::Deref for Shared<T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
+/// A PDF array (`PdfArray` in PHP).
+///
+/// A clone shares the items; the first change on either side copies them, as [`PdfDictionary`]
+/// does with its entries.
+#[derive(Clone, Default)]
+pub struct PdfArray(Shared<Vec<PdfValue>>);
+
+impl std::fmt::Debug for PdfArray {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl PartialEq for PdfArray {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_ref() == other.as_ref()
+    }
+}
+
+impl std::ops::Deref for PdfArray {
+    type Target = [PdfValue];
+
+    fn deref(&self) -> &[PdfValue] {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for PdfArray {
+    fn deref_mut(&mut self) -> &mut [PdfValue] {
+        self.0.make_mut()
+    }
+}
+
+impl From<Vec<PdfValue>> for PdfArray {
+    fn from(items: Vec<PdfValue>) -> Self {
+        Self(Shared(Rc::new(items)))
+    }
+}
+
+impl FromIterator<PdfValue> for PdfArray {
+    fn from_iter<I: IntoIterator<Item = PdfValue>>(items: I) -> Self {
+        Vec::from_iter(items).into()
+    }
+}
+
+impl PdfArray {
+    /// Creates an empty array.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Appends an item.
+    pub fn push(&mut self, value: PdfValue) {
+        self.0.make_mut().push(value);
+    }
+
+    /// A copy of the items that no other array shares.
+    #[must_use]
+    pub fn to_vec(&self) -> Vec<PdfValue> {
+        Vec::from(self.as_ref())
+    }
+}
+
 /// An ordered PDF dictionary mapping name keys (without leading `/`) to [`PdfValue`].
 ///
 /// Keys are unique: inserting an existing key replaces its value and keeps its position, as an
-/// assignment to an existing key does in PHP.
+/// assignment to an existing key does in PHP. A clone shares the entries; the first change on
+/// either side copies them, so that clones stay independent values.
 #[derive(Clone, Default)]
 pub struct PdfDictionary {
-    entries: Vec<(String, PdfValue)>,
-    /// Position of each key in `entries`; kept from `INDEXED_FROM` entries on.
+    entries: Shared<DictionaryEntries>,
+}
+
+#[derive(Clone, Default)]
+struct DictionaryEntries {
+    items: Vec<(String, PdfValue)>,
+    /// Position of each key in `items`; kept from `INDEXED_FROM` entries on.
     index: Option<HashMap<String, usize>>,
 }
 
 impl std::fmt::Debug for PdfDictionary {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_map()
-            .entries(self.entries.iter().map(|(k, v)| (k, v)))
+            .entries(self.entries.items.iter().map(|(k, v)| (k, v)))
             .finish()
     }
 }
 
 impl PartialEq for PdfDictionary {
     fn eq(&self, other: &Self) -> bool {
-        self.entries == other.entries
+        self.entries.items == other.entries.items
     }
 }
 
@@ -147,8 +248,7 @@ impl PdfDictionary {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            entries: Vec::new(),
-            index: None,
+            entries: Shared::default(),
         }
     }
 
@@ -162,17 +262,19 @@ impl PdfDictionary {
         dict
     }
 
-    /// Position of `key` in `entries`, if it is present.
+    /// Position of `key` in the entries, if it is present.
     pub(crate) fn position(&self, key: &str) -> Option<usize> {
-        match &self.index {
+        match &self.entries.index {
             Some(index) => index.get(key).copied(),
-            None => self.entries.iter().position(|(k, _)| k == key),
+            None => self.entries.items.iter().position(|(k, _)| k == key),
         }
     }
 
     fn build_index(&mut self) {
-        self.index = Some(
-            self.entries
+        let entries = self.entries.make_mut();
+        entries.index = Some(
+            entries
+                .items
                 .iter()
                 .enumerate()
                 .map(|(i, (k, _))| (k.clone(), i))
@@ -183,7 +285,7 @@ impl PdfDictionary {
     /// Looks up a key, returning `None` if absent (`PdfDictionary::get` in PHP).
     #[must_use]
     pub fn get(&self, key: &str) -> Option<&PdfValue> {
-        self.position(key).map(|i| &self.entries[i].1)
+        self.position(key).map(|i| &self.entries.items[i].1)
     }
 
     /// Returns true if the key is present.
@@ -196,23 +298,25 @@ impl PdfDictionary {
     pub fn insert(&mut self, key: impl Into<String>, value: PdfValue) {
         let key = key.into();
         if let Some(pos) = self.position(&key) {
-            self.entries[pos].1 = value;
+            self.entries.make_mut().items[pos].1 = value;
             return;
         }
-        if self.index.is_none() && self.entries.len() >= INDEXED_FROM {
+        if self.entries.index.is_none() && self.entries.items.len() >= INDEXED_FROM {
             self.build_index();
         }
-        if let Some(index) = &mut self.index {
-            index.insert(key.clone(), self.entries.len());
+        let entries = self.entries.make_mut();
+        if let Some(index) = &mut entries.index {
+            index.insert(key.clone(), entries.items.len());
         }
-        self.entries.push((key, value));
+        entries.items.push((key, value));
     }
 
     /// Removes a key if present and returns its value.
     pub fn remove(&mut self, key: &str) -> Option<PdfValue> {
         let pos = self.position(key)?;
-        let value = self.entries.remove(pos).1;
-        if let Some(index) = &mut self.index {
+        let entries = self.entries.make_mut();
+        let value = entries.items.remove(pos).1;
+        if let Some(index) = &mut entries.index {
             for position in index.values_mut() {
                 if *position > pos {
                     *position -= 1;
@@ -225,30 +329,34 @@ impl PdfDictionary {
 
     /// The `(key, value)` pair at `index`, as [`Self::position`] numbers them.
     pub(crate) fn entry(&self, index: usize) -> (&str, &PdfValue) {
-        let (key, value) = &self.entries[index];
+        let (key, value) = &self.entries.items[index];
         (key.as_str(), value)
     }
 
     /// Iterates over `(key, value)` pairs in insertion order.
     pub fn iter(&self) -> impl Iterator<Item = (&str, &PdfValue)> {
-        self.entries.iter().map(|(k, v)| (k.as_str(), v))
+        self.entries.items.iter().map(|(k, v)| (k.as_str(), v))
     }
 
     /// Mutably iterates over `(key, value)` pairs in insertion order.
     pub fn iter_mut(&mut self) -> impl Iterator<Item = (&str, &mut PdfValue)> {
-        self.entries.iter_mut().map(|(k, v)| (k.as_str(), v))
+        self.entries
+            .make_mut()
+            .items
+            .iter_mut()
+            .map(|(k, v)| (k.as_str(), v))
     }
 
     /// Number of entries in the dictionary.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.entries.len()
+        self.entries.items.len()
     }
 
     /// Returns true if the dictionary has no entries.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
+        self.entries.items.is_empty()
     }
 }
 

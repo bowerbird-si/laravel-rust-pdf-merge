@@ -5,9 +5,9 @@ use std::io::Write;
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
 use laravel_rust_pdf_merge_core::{
-    DispositionKind, Fpdi, Orientation, PageSelection, PageSize, ParserLimits, PdfError, PdfMerger,
-    PdfParser, PdfReader, Unit, UseTemplateOptions, content_disposition, decode_ascii85, decode_flate,
-    decode_lzw, decode_predictor, validate_filename,
+    DispositionKind, Fpdi, Orientation, PageSelection, PageSize, ParserLimits, PdfArray, PdfDictionary,
+    PdfError, PdfMerger, PdfParser, PdfReader, PdfValue, Unit, UseTemplateOptions, content_disposition,
+    decode_ascii85, decode_flate, decode_lzw, decode_predictor, validate_filename,
 };
 use tempfile::tempdir;
 
@@ -165,6 +165,118 @@ fn security_compressed_xref_and_object_stream_import_roundtrip() {
     let reader = PdfReader::from_bytes(out).expect("re-parse output");
     assert_eq!(reader.pdf_version().expect("ver"), "1.5");
     assert_eq!(reader.page_count().expect("pages"), 1);
+}
+
+#[test]
+fn clones_of_a_dictionary_or_array_stay_independent_values() {
+    // Pages that inherit one dictionary hold it through clones. A change made to one page's
+    // copy must not show in any other page, whatever way it is made.
+    let mut resources = PdfDictionary::new();
+    for i in 0..32 {
+        resources.insert(format!("Font{i}"), PdfValue::Integer(i));
+    }
+    let mut page = PdfDictionary::new();
+    page.insert("Resources", PdfValue::Dictionary(resources));
+    page.insert(
+        "Annots",
+        PdfValue::Array(vec![PdfValue::Integer(1), PdfValue::Integer(2)].into()),
+    );
+
+    let mut other = page.clone();
+    assert_eq!(other, page);
+    other.insert("Rotate", PdfValue::Integer(90));
+    other.insert("Annots", PdfValue::Integer(0));
+    for (_, value) in other.iter_mut() {
+        if let PdfValue::Dictionary(dict) = value {
+            dict.insert("Font0", PdfValue::Integer(-1));
+            dict.remove("Font1");
+            dict.insert("ProcSet", PdfValue::Name("PDF".to_owned()));
+        }
+    }
+    assert_eq!(
+        other
+            .get("Resources")
+            .and_then(|v| v.as_dict().ok())
+            .map(PdfDictionary::len),
+        Some(32)
+    );
+    assert_eq!(other.get("Annots").and_then(|v| v.as_i64().ok()), Some(0));
+
+    let inherited = page
+        .get("Resources")
+        .and_then(|v| v.as_dict().ok())
+        .expect("resources");
+    assert_eq!(inherited.len(), 32);
+    assert_eq!(inherited.get("Font0").and_then(|v| v.as_i64().ok()), Some(0));
+    assert_eq!(inherited.get("Font1").and_then(|v| v.as_i64().ok()), Some(1));
+    assert!(inherited.get("ProcSet").is_none());
+    assert!(page.get("Rotate").is_none());
+    assert_eq!(
+        page.get("Annots").and_then(|v| v.as_array().ok()),
+        Some(&[PdfValue::Integer(1), PdfValue::Integer(2)][..])
+    );
+
+    let array = PdfArray::from(vec![PdfValue::Integer(1), PdfValue::Integer(2)]);
+    let mut copy = array.clone();
+    assert_eq!(copy, array);
+    copy[1] = PdfValue::Integer(9);
+    copy.push(PdfValue::Integer(3));
+    assert_eq!(array.to_vec(), vec![PdfValue::Integer(1), PdfValue::Integer(2)]);
+    assert_eq!(
+        copy.to_vec(),
+        vec![PdfValue::Integer(1), PdfValue::Integer(9), PdfValue::Integer(3)]
+    );
+}
+
+#[test]
+fn pages_inheriting_one_resources_dictionary_each_get_a_copy_in_the_output() {
+    // FPDI writes a page's resources into its own form XObject, so a dictionary that pages
+    // share is in the output once per page; the objects it names are copied once.
+    let mut pdf = String::from("%PDF-1.4\n");
+    let mut offsets = [0usize; 8];
+    let mut object = |num: usize, body: &str| {
+        offsets[num] = pdf.len();
+        pdf.push_str(&format!("{num} 0 obj\n{body}\nendobj\n"));
+    };
+    object(1, "<< /Type /Catalog /Pages 2 0 R >>");
+    object(
+        2,
+        "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 /Resources << /ProcSet [/PDF] /Font << /Shared-F0 7 0 R >> >>",
+    );
+    for num in 3..=5 {
+        object(
+            num,
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 6 0 R >>",
+        );
+    }
+    object(6, "<< /Length 4 >>\nstream\nq Q\nendstream");
+    object(7, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
+    let startxref = pdf.len();
+    pdf.push_str("xref\n0 8\n0000000000 65535 f \n");
+    for offset in offsets.into_iter().skip(1) {
+        pdf.push_str(&format!("{offset:010} 00000 n \n"));
+    }
+    pdf.push_str(&format!(
+        "trailer\n<< /Size 8 /Root 1 0 R >>\nstartxref\n{startxref}\n%%EOF\n"
+    ));
+
+    let mut merger = PdfMerger::new();
+    merger
+        .add_bytes(pdf.into_bytes(), PageSelection::All, None)
+        .expect("add");
+    merger.merge(None).expect("merge");
+    let out = String::from_utf8_lossy(&merger.output().expect("output")).into_owned();
+    assert_eq!(
+        out.matches("/Shared-F0").count(),
+        3,
+        "every page offers the shared font"
+    );
+    assert_eq!(out.matches("/ProcSet [/PDF ]").count(), 3);
+    assert_eq!(
+        out.matches("/BaseFont /Helvetica").count(),
+        1,
+        "the font is copied once"
+    );
 }
 
 #[test]

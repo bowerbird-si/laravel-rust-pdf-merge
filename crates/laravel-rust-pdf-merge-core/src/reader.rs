@@ -9,7 +9,7 @@ use std::rc::Rc;
 
 use crate::error::{PdfError, Result};
 use crate::parser::{PdfParser, Resolved};
-use crate::types::{PdfDictionary, PdfIndirectObject, PdfValue, hex_nibble, unescape_pdf_string};
+use crate::types::{PdfArray, PdfDictionary, PdfIndirectObject, PdfValue, hex_nibble, unescape_pdf_string};
 
 /// Standard PDF page boundary boxes (`PageBoundaries` in PHP).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -152,12 +152,15 @@ impl Rectangle {
     /// Converts to a 4-element [`PdfValue::Array`] (`Rectangle::toPdfArray`).
     #[must_use]
     pub fn to_pdf_array(&self) -> PdfValue {
-        PdfValue::Array(vec![
-            num_to_pdf_value(self.llx),
-            num_to_pdf_value(self.lly),
-            num_to_pdf_value(self.urx),
-            num_to_pdf_value(self.ury),
-        ])
+        PdfValue::Array(
+            vec![
+                num_to_pdf_value(self.llx),
+                num_to_pdf_value(self.lly),
+                num_to_pdf_value(self.urx),
+                num_to_pdf_value(self.ury),
+            ]
+            .into(),
+        )
     }
 }
 
@@ -532,7 +535,7 @@ impl<'a> Page<'a> {
             PdfValue::Array(items) => {
                 let mut parts: Vec<Vec<u8>> = Vec::with_capacity(items.len());
                 let mut total_bytes: usize = 0;
-                for item in items {
+                for item in items.iter() {
                     let resolved = self.parser.resolve_node(item)?;
                     let PdfValue::Stream(stream) = resolved.value() else {
                         continue;
@@ -577,7 +580,7 @@ impl<'a> Page<'a> {
         let entries = match dictionary_of(&object)?.get("Annots") {
             Some(annots) => match self.parser.resolve_node(annots) {
                 Ok(resolved) => match resolved.value() {
-                    PdfValue::Array(entries) => entries.to_vec(),
+                    PdfValue::Array(entries) => entries.clone(),
                     _ => return Ok(Vec::new()),
                 },
                 Err(_) => return Ok(Vec::new()),
@@ -586,7 +589,7 @@ impl<'a> Page<'a> {
         };
 
         let mut links = Vec::new();
-        for entry in &entries {
+        for entry in entries.iter() {
             if let Some(link) = self.external_link(entry, box_kind) {
                 links.push(link);
             }
@@ -739,7 +742,7 @@ fn php_hex2bin(hex: &str) -> Option<Vec<u8>> {
 
 /// The kids of a page tree node and whether PHP treats the node as a leaf: with the leaf
 /// shortcut on, a node whose `/Count` is an integer equal to the number of its kids.
-fn node_kids(parser: &PdfParser, dict: &PdfDictionary, leaf_shortcut: bool) -> Result<(Vec<PdfValue>, bool)> {
+fn node_kids(parser: &PdfParser, dict: &PdfDictionary, leaf_shortcut: bool) -> Result<(PdfArray, bool)> {
     let array_expected = || PdfError::Type("array value expected".to_owned());
     let kids = match dict.get("Kids") {
         Some(kids) => parser.resolve_node(kids)?,
@@ -756,7 +759,7 @@ fn node_kids(parser: &PdfParser, dict: &PdfDictionary, leaf_shortcut: bool) -> R
         && count.as_ref().is_some_and(
             |count| matches!(count.value(), PdfValue::Integer(n) if usize::try_from(*n) == Ok(items.len())),
         );
-    Ok((items.to_vec(), is_leaf))
+    Ok((items.clone(), is_leaf))
 }
 
 /// High-level PDF reader exposing PDF version, page count, and page objects (`PdfReader` in PHP).
@@ -901,7 +904,7 @@ impl PdfReader {
                 return Ok(object);
             }
             kids = match dict.get("Kids") {
-                Some(PdfValue::Array(items)) => items.to_vec(),
+                Some(PdfValue::Array(items)) => items.clone(),
                 _ => return Err(PdfError::Type("array value expected".to_owned())),
             };
         }
@@ -962,7 +965,7 @@ impl PdfReader {
         let expected = self.page_count()?;
         // The nodes being walked, outermost first: their kids and the next one to visit.
         let (kids, is_leaf) = node_kids(&self.parser, root, leaf_shortcut)?;
-        let mut stack: Vec<(Vec<PdfValue>, bool, usize)> = vec![(kids, is_leaf, 0)];
+        let mut stack: Vec<(PdfArray, bool, usize)> = vec![(kids, is_leaf, 0)];
         while let Some((kids, is_leaf, next)) = stack.last_mut() {
             // A node whose kids are all visited is done.
             let Some(reference) = kids.get(*next).cloned() else {
