@@ -804,7 +804,7 @@ fn parse_trailer_dict(
 ) -> XrefResult<PdfDictionary> {
     let unexpected_end = |what: &str| -> XrefResult<PdfDictionary> {
         Err(XrefFailure::Other(PdfError::CrossReference(format!(
-            "unexpected end of cross-reference: {what}"
+            "unexpected end of cross reference: {what}"
         ))))
     };
     let own = StreamScanMemo::sharing(scans);
