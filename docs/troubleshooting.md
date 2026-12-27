@@ -12,7 +12,7 @@ Common `PdfError` variants returned while parsing, importing, or merging PDFs, w
 
 - **Symptom:** Parsing or merging a large or complex PDF fails with `security limit exceeded: ...`.
 - **Cause:** The document tripped one of the default [`ParserLimits`](security.md#built-in-protections-and-limits) (for example, `max_input_bytes`, `max_decompressed_stream_bytes`, `max_nested_object_level`, `max_xref_entries`, or `max_object_count`).
-- **Fix:** Verify the file is legitimate and not a decompression bomb or malformed file. For trusted large documents, raise the specific limit with `ParserLimits`, or, for the five limits the Laravel adapter reads from the environment, with their `PDF_MERGE_MAX_*` variable.
+- **Fix:** Verify the file is legitimate and not a decompression bomb or malformed file. The message names the limit. For trusted large documents, raise the specific limit with `ParserLimits`, or, for the five limits the Laravel adapter reads from the environment, with their `PDF_MERGE_MAX_*` variable. Three bounds are the same for every document and cannot be raised: the bytes a document may read more than once, its steps in chains of references and in page tree walks, and the values its links hold.
 
 ## `PdfError::CycleDetected`
 
