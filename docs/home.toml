@@ -23,7 +23,7 @@ title = "Bounded untrusted PDF parsing"
 text = "Enforces ParserLimits on input size, zlib/LZW decompression bombs, nesting depth, xref chains, object counts, and cycle detection with zero unsafe code."
 
 [[feature]]
-title = "Framework-free core plus Laravel 0.3 adapter"
+title = "Framework-free core plus Laravel for Rust 0.7 adapter"
 text = "Use laravel-rust-pdf-merge-core standalone or register PdfMergeServiceProvider for PDF_MERGE_* config, PdfMergerService, and safe PDF HTTP responses."
 
 [[example]]

@@ -18,6 +18,6 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
   more than once, steps in chains of references and in walks through the page tree
   (`MAX_CHAIN_STEPS`), and values held by the links of its pages (`MAX_LINK_VALUES`).
   `PdfParser::read_cost` returns what reading a document took so far.
-- Laravel for Rust 0.5 adapter crate (`laravel-rust-pdf-merge`) with `PdfMergeServiceProvider`,
+- Laravel for Rust 0.7 adapter crate (`laravel-rust-pdf-merge`) with `PdfMergeServiceProvider`,
   `PdfMergerService` (the `PDFMerger` facade of the PHP package) and `stream`/`download`
   responses.
