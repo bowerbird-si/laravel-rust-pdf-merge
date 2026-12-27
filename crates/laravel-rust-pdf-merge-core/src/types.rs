@@ -407,7 +407,7 @@ impl PdfIndirectObject {
 ///
 /// FPDI reads the bytes of a stream only when they are asked for, so an object whose `endstream`
 /// is missing is read like any other; the error comes when its bytes are requested.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct PdfStream {
     /// Stream dictionary containing `/Length`, optional `/Filter`, `/DecodeParms`, etc.
     pub dict: PdfDictionary,
@@ -415,6 +415,14 @@ pub struct PdfStream {
     pub data: Vec<u8>,
     /// The document has no `endstream` for this stream, so `data` could not be read.
     unextractable: bool,
+    /// How many times the bytes were decoded so far; a limit counts on from the second time.
+    decodes: std::cell::Cell<u32>,
+}
+
+impl PartialEq for PdfStream {
+    fn eq(&self, other: &Self) -> bool {
+        self.dict == other.dict && self.data == other.data && self.unextractable == other.unextractable
+    }
 }
 
 impl PdfStream {
@@ -425,7 +433,15 @@ impl PdfStream {
             dict,
             data,
             unextractable: false,
+            decodes: std::cell::Cell::new(0),
         }
+    }
+
+    /// Notes that the bytes are about to be decoded once more; whether they were decoded before.
+    pub(crate) fn note_decode(&self) -> bool {
+        let before = self.decodes.get();
+        self.decodes.set(before.saturating_add(1));
+        before > 0
     }
 
     /// A stream whose bytes cannot be read because the document has no `endstream` for it.
@@ -434,6 +450,7 @@ impl PdfStream {
             dict,
             data: Vec::new(),
             unextractable: true,
+            decodes: std::cell::Cell::new(0),
         }
     }
 

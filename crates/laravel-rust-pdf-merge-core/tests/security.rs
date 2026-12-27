@@ -7,9 +7,9 @@ use flate2::Compression;
 use flate2::write::ZlibEncoder;
 use laravel_rust_pdf_merge_core::{
     DispositionKind, Fpdi, ImportOptions, MAX_CHAIN_STEPS, Orientation, PageBoundary, PageSelection,
-    PageSize, ParserLimits, PdfArray, PdfDictionary, PdfError, PdfMerger, PdfParser, PdfReader, PdfValue,
-    Unit, UseTemplateOptions, content_disposition, decode_ascii85, decode_flate, decode_lzw,
-    decode_predictor, validate_filename,
+    PageSize, ParserLimits, PdfArray, PdfDictionary, PdfError, PdfIndirectRef, PdfMerger, PdfParser,
+    PdfReader, PdfValue, Unit, UseTemplateOptions, content_disposition, decode_ascii85, decode_flate,
+    decode_lzw, decode_predictor, validate_filename,
 };
 use tempfile::tempdir;
 
@@ -1049,6 +1049,156 @@ fn tables_that_scan_on_past_their_trailer_are_refused() {
     };
     assert_eq!(read(2).expect("a short chain is read"), 1);
     assert!(matches!(read(400), Err(PdfError::LimitExceeded(_))));
+}
+
+/// The limit on the bytes a document may cover: four times its size and what it decoded, and
+/// 1 MiB more.
+fn covered_limit(size: usize, decoded: u64) -> u64 {
+    4 * (size as u64 + decoded) + (1 << 20)
+}
+
+/// A document of one page whose content is `streams` streams with `stream_dict` for their
+/// dictionary and `q Q` for their bytes. With `length_object`, that is the body of object 500,
+/// for a `/Length` that names another object.
+fn document_with_streams(streams: usize, stream_dict: &str, length_object: Option<&str>) -> Vec<u8> {
+    let mut pdf = Document::new();
+    pdf.object(1, "<< /Type /Catalog /Pages 2 0 R >>");
+    pdf.object(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    let names: Vec<String> = (0..streams).map(|i| format!("{} 0 R", 10 + i)).collect();
+    pdf.object(
+        3,
+        &format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents [{}] >>",
+            names.join(" ")
+        ),
+    );
+    for stream in 0..streams {
+        pdf.stream(10 + stream, stream_dict, b"q Q");
+    }
+    if let Some(body) = length_object {
+        pdf.object(500, body);
+    }
+    pdf.finish("<< /Size 501 /Root 1 0 R >>")
+}
+
+/// The content of the page of a document, and the share of the limit on the bytes covered that
+/// reading the document took.
+fn content_and_covered_share(source: Vec<u8>) -> laravel_rust_pdf_merge_core::Result<(Vec<u8>, f64)> {
+    let size = source.len();
+    let reader = PdfReader::from_bytes(source)?;
+    let content = reader.page(1)?.content_stream()?;
+    let cost = reader.parser().read_cost();
+    let share = cost.bytes_covered as f64 / covered_limit(size, cost.bytes_decoded) as f64;
+    Ok((content, share))
+}
+
+#[test]
+fn streams_without_a_length_are_read() {
+    // Each stream ends at its own `endstream`, a few bytes on. A search counts what it went
+    // over, up to its hit, so the document takes well under a quarter of what it may cover.
+    let (content, share) = content_and_covered_share(document_with_streams(300, "<<>>", None)).expect("read");
+    assert_eq!(content.iter().filter(|&&b| b == b'q').count(), 300);
+    assert!(share < 0.25, "{share:.3}");
+}
+
+#[test]
+fn a_wrong_length_is_read() {
+    // The two bytes the streams name are followed by no `endstream`; each stream is read up to
+    // its own.
+    let (content, share) =
+        content_and_covered_share(document_with_streams(300, "<< /Length 2 >>", None)).expect("read");
+    assert_eq!(content.iter().filter(|&&b| b == b'q').count(), 300);
+    assert!(share < 0.25, "{share:.3}");
+}
+
+#[test]
+fn a_length_that_names_a_wrong_number_is_read() {
+    let source = document_with_streams(300, "<< /Length 500 0 R >>", Some("1"));
+    let (content, share) = content_and_covered_share(source).expect("read");
+    assert_eq!(content.iter().filter(|&&b| b == b'q').count(), 300);
+    assert!(share < 0.25, "{share:.3}");
+}
+
+/// Appends an incremental update to `out`: the objects, then a table for them with entries of
+/// `entry_bytes` bytes to a line, a trailer whose `/Prev` names `prev`, and `startxref`. Gives
+/// where the table starts.
+fn add_update(
+    out: &mut Vec<u8>,
+    objects: &[(usize, String)],
+    entry_bytes: usize,
+    prev: usize,
+    size: usize,
+) -> usize {
+    let mut offsets = Vec::new();
+    for (num, body) in objects {
+        offsets.push((*num, out.len()));
+        out.extend_from_slice(format!("{num} 0 obj\n{body}\nendobj\n").as_bytes());
+    }
+    let table = out.len();
+    let first = objects[0].0;
+    out.extend_from_slice(format!("xref\n{first} {}\n", objects.len()).as_bytes());
+    for (_, at) in offsets {
+        let mut entry = format!("{at:010} 00000 n");
+        while entry.len() + 1 < entry_bytes {
+            entry.push(' ');
+        }
+        out.extend_from_slice(entry.as_bytes());
+        out.push(b'\n');
+    }
+    out.extend_from_slice(
+        format!("trailer\n<< /Size {size} /Root 1 0 R /Prev {prev} >>\nstartxref\n{table}\n%%EOF\n")
+            .as_bytes(),
+    );
+    table
+}
+
+/// A document of one page with `updates` incremental updates after its table, each with one
+/// object: a string of 200 bytes. The entries of their tables are `entry_bytes` bytes to a line.
+fn document_with_updates(updates: usize, entry_bytes: usize) -> (Vec<u8>, usize) {
+    let mut pdf = Document::new();
+    pdf.object(1, "<< /Type /Catalog /Pages 2 0 R >>");
+    pdf.object(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    pdf.object(
+        3,
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R >>",
+    );
+    pdf.stream(4, "<< /Length 4 >>", b"q Q");
+    let main = pdf.data.len();
+    let mut out = pdf.finish("<< /Size 5 /Root 1 0 R >>");
+    let mut prev = main;
+    for update in 0..updates {
+        let object = 5 + update;
+        prev = add_update(
+            &mut out,
+            &[(object, format!("({})", "x".repeat(200)))],
+            entry_bytes,
+            prev,
+            6 + update,
+        );
+    }
+    (out, 5 + updates - 1)
+}
+
+#[test]
+fn tables_in_lines_are_read() {
+    // Each table is looked through for its trailer from its own start. The entries are not 20
+    // bytes to a line, so the table is read line by line.
+    let (source, last) = document_with_updates(400, 19);
+    let size = source.len();
+    let reader = PdfReader::from_bytes(source).expect("document");
+    assert_eq!(reader.page_count().expect("page count"), 1);
+    // The chain of tables reaches the oldest update.
+    let oldest = reader
+        .parser()
+        .resolve(&PdfValue::IndirectRef(PdfIndirectRef {
+            object_number: u32::try_from(last).unwrap(),
+            generation: 0,
+        }))
+        .expect("the object of the oldest update");
+    assert!(matches!(oldest, PdfValue::LiteralString(bytes) if bytes.len() == 200));
+    let cost = reader.parser().read_cost();
+    let share = cost.bytes_covered as f64 / covered_limit(size, cost.bytes_decoded) as f64;
+    assert!(share < 0.25, "{share:.3}");
 }
 
 #[test]

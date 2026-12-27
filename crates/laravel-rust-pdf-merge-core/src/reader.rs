@@ -543,6 +543,8 @@ impl<'a> Page<'a> {
                 let mut parts: Vec<Vec<u8>> = Vec::with_capacity(items.len());
                 let mut total_bytes: usize = 0;
                 for item in items.iter() {
+                    // A reference takes at least four bytes in the document.
+                    self.parser.charge_covered(4)?;
                     let resolved = self.parser.resolve_node(item)?;
                     let PdfValue::Stream(stream) = resolved.value() else {
                         continue;
@@ -598,11 +600,14 @@ impl<'a> Page<'a> {
 
         let mut links = Vec::new();
         for entry in entries.iter() {
+            // A reference takes at least four bytes in the document.
+            self.parser.charge_covered(4)?;
             if let Some(link) = self.external_link(entry, box_kind) {
                 links.push(link);
             }
+            // A link that cannot be read is left out; a limit ends the reading at once.
+            self.parser.take_passed_limit()?;
         }
-        self.parser.take_passed_limit()?;
         Ok(links)
     }
 
@@ -642,7 +647,11 @@ impl<'a> Page<'a> {
         let uri_value = resolve_opt(parser, action.get("URI")?)?;
         let uri_bytes = match uri_value.value() {
             PdfValue::LiteralString(raw) => unescape_pdf_string(raw),
-            PdfValue::HexString(hex) => php_hex2bin(hex)?,
+            // The address is gone over as it stands, before half of its bytes are dropped.
+            PdfValue::HexString(hex) => {
+                keep_limit(parser, parser.charge_covered(hex.len()))?;
+                php_hex2bin(hex)?
+            }
             _ => return None,
         };
         // The links hold their URI for the output, as they hold the bytes of the page.
@@ -702,7 +711,12 @@ impl<'a> Page<'a> {
             }
         }
 
-        // The entries FPDI does not carry over are removed, then the rest is flattened.
+        // The entries FPDI does not carry over are removed, then the rest is flattened. The
+        // dictionary is gone over for that, entry by entry.
+        keep_limit(
+            parser,
+            parser.charge_covered(annot.iter().count().saturating_mul(4)),
+        )?;
         let mut extra = (*annot).clone();
         for drop_key in [
             "P",

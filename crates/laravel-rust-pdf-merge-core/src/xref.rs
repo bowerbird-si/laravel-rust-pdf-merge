@@ -7,7 +7,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::error::{PdfError, Result};
-use crate::filters::decode_stream_filters_counted;
+use crate::filters::{DecodeCost, decode_stream_filters_counted};
 use crate::limits::ParserLimits;
 use crate::parser::{php_int_prefix, php_number_prefix};
 use crate::tokenizer::{SliceTokenizer, StreamScanMemo, check_bytes_covered, find_subslice, rfind_subslice};
@@ -170,13 +170,15 @@ impl CrossReference {
 
             // A hybrid-reference file names a cross-reference stream in /XRefStm. FPDI ignores
             // that entry altogether: a stream that cannot be read, or is encrypted, adds nothing.
-            // Each stream is read once, whatever it points at.
+            // Each stream is read once, whatever it points at. What reading it covered counts,
+            // and a limit is the error of the document.
             if let Some(stm_offset) = section
                 .trailer
                 .get("XRefStm")
                 .and_then(|value| xref_position(value, data.len()).ok().flatten())
                 && read_xref_streams.insert(stm_offset)
-                && let Ok(stm_section) = read_xref_section(
+            {
+                let stm_section = read_xref_section(
                     data,
                     stm_offset.saturating_add(effective_header_offset),
                     limits,
@@ -184,9 +186,19 @@ impl CrossReference {
                     scans,
                     decoded_bytes,
                     &mut None,
-                )
-            {
-                hybrid_entries.extend(stm_section.entries.iter().rev().cloned());
+                );
+                check_bytes_covered(scans.covered(), data.len(), *decoded_bytes)?;
+                match stm_section {
+                    Ok(stm_section) => {
+                        hybrid_entries.extend(stm_section.entries.iter().rev().cloned());
+                    }
+                    Err(failure) => {
+                        let error = PdfError::from(failure);
+                        if matches!(error, PdfError::LimitExceeded(_)) {
+                            return Err(error);
+                        }
+                    }
+                }
             }
 
             offset = match section.trailer.get("Prev") {
@@ -349,10 +361,12 @@ fn read_xref_section(
                 _ => None,
             })
         })
-        .map_err(XrefFailure::Other)?
-        .ok_or_else(|| incorrect_type("nothing to read"))?;
-    // The head of the section, and the bytes of a stream, which are copied from the document.
+        .map_err(XrefFailure::Other)
+        .and_then(|init| init.ok_or_else(|| incorrect_type("nothing to read")));
+    // The head of the section, and the bytes of a stream, which are copied from the document,
+    // counted also when the value could not be read.
     scans.cover(tok.pos().saturating_sub(offset));
+    let init = init?;
 
     match &init {
         PdfValue::Token(kw) if kw == "xref" => {
@@ -380,8 +394,16 @@ fn read_xref_section(
                     "cannot extract cross-reference stream".to_owned(),
                 ))
             })?;
-            parse_xref_stream(&stream.dict, raw, limits, total_entries_seen, decoded_bytes)
-                .map_err(XrefFailure::Other)
+            parse_xref_stream(
+                &stream.dict,
+                raw,
+                limits,
+                total_entries_seen,
+                decoded_bytes,
+                scans,
+                data.len(),
+            )
+            .map_err(XrefFailure::Other)
         }
         _ => Err(incorrect_type("neither the xref keyword nor an object")),
     }
@@ -508,7 +530,7 @@ fn read_fixed_xref_table(
         )));
     }
 
-    let trailer = parse_trailer_dict(data, trailer_pos, limits)?;
+    let trailer = parse_trailer_dict(data, trailer_pos, limits, scans)?;
     Ok(XrefSection {
         trailer,
         entries: Vec::new(),
@@ -659,7 +681,7 @@ fn read_line_xref_table(
         }
     }
 
-    let trailer = parse_trailer_dict(data, rel_trailer, limits)?;
+    let trailer = parse_trailer_dict(data, rel_trailer, limits, scans)?;
     Ok(XrefSection {
         trailer,
         entries: offsets,
@@ -735,15 +757,19 @@ fn php_trim(bytes: &[u8]) -> &[u8] {
 
 /// Position of the first `trailer` in `data` at or after `start`.
 ///
-/// A search covers everything from its start to the first hit or to the end of the document. A
-/// later search that starts at or after that start, and before its hit, needs no scan; one that
-/// starts earlier only scans what lies before it.
+/// A search covers everything from its start to the end of its first hit, or to the end of the
+/// document when there is none. A later search that starts at or after that start, and before its
+/// hit, needs no scan; one that starts earlier only scans what lies before it.
 fn find_trailer(
     data: &[u8],
     start: usize,
     scan: &mut Option<(usize, Option<usize>)>,
     scans: &StreamScanMemo,
 ) -> Option<usize> {
+    let end = |hit: Option<usize>, until: usize| {
+        hit.map_or(until, |at| at + b"trailer".len())
+            .saturating_sub(start)
+    };
     if let Some((from, found)) = *scan {
         match found {
             // Nothing lies between `from` and the hit, so a start in between needs no scan.
@@ -751,7 +777,7 @@ fn find_trailer(
             None if start >= from => return None,
             None => {
                 let hit = find_subslice(&data[start..from], b"trailer").map(|at| start + at);
-                scans.cover(from - start);
+                scans.cover(end(hit, from));
                 if hit.is_some() {
                     *scan = Some((start, hit));
                 }
@@ -761,46 +787,54 @@ fn find_trailer(
         }
     }
     let found = find_subslice(&data[start..], b"trailer").map(|at| start + at);
-    scans.cover(data.len() - start);
+    scans.cover(end(found, data.len()));
     *scan = Some((start, found));
     found
 }
 
 /// Reads the `trailer` keyword and the trailer dictionary (`AbstractReader::readTrailer` in PHP).
-fn parse_trailer_dict(data: &[u8], pos: usize, limits: &ParserLimits) -> XrefResult<PdfDictionary> {
-    let unexpected_end = |what: &str| {
-        XrefFailure::Other(PdfError::CrossReference(format!(
-            "unexpected end of cross reference: {what}"
-        )))
+///
+/// The tokenizer searches with a memo of its own and counts into the document's: the bytes it
+/// moved over are counted, also when the trailer cannot be read.
+fn parse_trailer_dict(
+    data: &[u8],
+    pos: usize,
+    limits: &ParserLimits,
+    scans: &StreamScanMemo,
+) -> XrefResult<PdfDictionary> {
+    let unexpected_end = |what: &str| -> XrefResult<PdfDictionary> {
+        Err(XrefFailure::Other(PdfError::CrossReference(format!(
+            "unexpected end of cross-reference: {what}"
+        ))))
     };
-    let scans = StreamScanMemo::default();
-    let mut tok = SliceTokenizer::new(data, pos, &scans);
-    let keyword = tok
-        .next_token()
-        .ok_or_else(|| unexpected_end("\"trailer\" keyword expected, got an invalid object type"))?;
-    if keyword != "trailer" {
-        if keyword.len() == 1
-            && matches!(
-                keyword.as_bytes()[0],
-                b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'{' | b'}' | b'/'
-            )
-        {
-            return Err(unexpected_end(
-                "\"trailer\" keyword expected, got an invalid object type",
-            ));
+    let own = StreamScanMemo::sharing(scans);
+    let mut tok = SliceTokenizer::new(data, pos, &own);
+    let result = match tok.next_token() {
+        None => unexpected_end("\"trailer\" keyword expected, got an invalid object type"),
+        Some(keyword) if keyword != "trailer" => {
+            if keyword.len() == 1
+                && matches!(
+                    keyword.as_bytes()[0],
+                    b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'{' | b'}' | b'/'
+                )
+            {
+                unexpected_end("\"trailer\" keyword expected, got an invalid object type")
+            } else {
+                unexpected_end(&format!("\"trailer\" keyword expected, got: {keyword}"))
+            }
         }
-        return Err(unexpected_end(&format!(
-            "\"trailer\" keyword expected, got: {keyword}"
-        )));
-    }
-
-    let mut vc = 0;
-    match tok.read_value(limits, 0, &mut vc, &mut |_| Ok(None)) {
-        Ok(Some(PdfValue::Dictionary(trailer))) => Ok(trailer),
-        // A type error, the data ending inside the dictionary included.
-        Err(PdfError::Type(_)) | Ok(_) => Err(unexpected_end("trailer not found")),
-        Err(error) => Err(XrefFailure::Other(error)),
-    }
+        Some(_) => {
+            let mut vc = 0;
+            match tok.read_value(limits, 0, &mut vc, &mut |_| Ok(None)) {
+                Ok(Some(PdfValue::Dictionary(trailer))) => Ok(trailer),
+                // A type error, the data ending inside the dictionary included.
+                Err(PdfError::Type(_)) | Ok(_) => unexpected_end("trailer not found"),
+                Err(error) => Err(XrefFailure::Other(error)),
+            }
+        }
+    };
+    own.cover(tok.pos().saturating_sub(pos));
+    result
 }
 
 /// Parses a PDF 1.5+ `/Type /XRef` cross-reference stream.
@@ -812,8 +846,20 @@ fn parse_xref_stream(
     limits: &ParserLimits,
     total_entries_seen: &mut usize,
     decoded_bytes: &mut u64,
+    scans: &StreamScanMemo,
+    input_bytes: usize,
 ) -> Result<XrefSection> {
-    let decoded = decode_stream_filters_counted(raw_stream, dict, limits, decoded_bytes)?;
+    let decoded = decode_stream_filters_counted(
+        raw_stream,
+        dict,
+        limits,
+        decoded_bytes,
+        DecodeCost {
+            scans,
+            input_bytes,
+            raw_read_before: false,
+        },
+    )?;
 
     let w_arr = dict
         .get("W")

@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use crate::error::{PdfError, Result};
-use crate::filters::decode_stream_filters_counted;
+use crate::filters::{DecodeCost, check_decoded_total, decode_stream_filters_counted};
 use crate::limits::{MAX_CHAIN_STEPS, MAX_LINK_VALUES, ParserLimits};
 use crate::tokenizer::{
     SliceTokenizer, StreamScanMemo, check_bytes_covered, find_subslice, parse_pdf_number,
@@ -185,6 +185,13 @@ impl PdfParser {
         Ok(())
     }
 
+    /// Counts bytes that a read went over without the tokenizer moving, a filter's input or the
+    /// values a loop looked at, and refuses the document once the count passes its limit.
+    pub(crate) fn charge_covered(&self, bytes: usize) -> Result<()> {
+        self.stream_scans.cover(bytes);
+        self.check_read_cost()
+    }
+
     /// Keeps a limit that was passed where an error only leaves a link out.
     pub(crate) fn pass_over(&self, error: PdfError) {
         if matches!(error, PdfError::LimitExceeded(_)) {
@@ -223,8 +230,19 @@ impl PdfParser {
     /// Decodes a stream's bytes with its filters, charging what they produce to the document's total.
     pub(crate) fn decode_stream(&self, stream: &PdfStream) -> Result<Vec<u8>> {
         let mut decoded_bytes = self.decoded_bytes.get();
-        let result =
-            decode_stream_filters_counted(stream.raw()?, &stream.dict, &self.limits, &mut decoded_bytes);
+        // A document that decoded more than it may decodes nothing more.
+        check_decoded_total(&decoded_bytes, &self.limits)?;
+        let result = decode_stream_filters_counted(
+            stream.raw()?,
+            &stream.dict,
+            &self.limits,
+            &mut decoded_bytes,
+            DecodeCost {
+                scans: &self.stream_scans,
+                input_bytes: self.data.len(),
+                raw_read_before: stream.note_decode(),
+            },
+        );
         self.decoded_bytes.set(decoded_bytes);
         result
     }
@@ -749,7 +767,19 @@ impl PdfParser {
 
     fn unfilter_stream_counted(&self, stream: &PdfStream, decoded_bytes: &mut u64) -> Result<Vec<u8>> {
         // FPDI does not resolve /Filter and /DecodeParms: an indirect entry there is skipped.
-        decode_stream_filters_counted(stream.raw()?, &stream.dict, &self.limits, decoded_bytes)
+        // A document that decoded more than it may decodes nothing more.
+        check_decoded_total(decoded_bytes, &self.limits)?;
+        decode_stream_filters_counted(
+            stream.raw()?,
+            &stream.dict,
+            &self.limits,
+            decoded_bytes,
+            DecodeCost {
+                scans: &self.stream_scans,
+                input_bytes: self.data.len(),
+                raw_read_before: stream.note_decode(),
+            },
+        )
     }
 }
 

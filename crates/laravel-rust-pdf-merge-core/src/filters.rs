@@ -9,6 +9,7 @@ use flate2::read::{DeflateDecoder, ZlibDecoder};
 
 use crate::error::{PdfError, Result};
 use crate::limits::ParserLimits;
+use crate::tokenizer::{StreamScanMemo, check_bytes_covered};
 use crate::types::{PdfDictionary, PdfValue, hex_nibble};
 
 /// Decodes a `FlateDecode` (`/FlateDecode` or `/Fl`) compressed stream (`Flate::decode` in PHP).
@@ -633,16 +634,31 @@ fn paeth_predictor(a: u8, b: u8, c: u8) -> u8 {
 /// Applies every filter declared in `dict` (`/Filter` and `/DecodeParms`) to `raw_data`
 /// (`PdfStream::getUnfilteredStream`).
 ///
+/// What decoding one stream adds to the bytes its document covered ([`decode_stream_filters_counted`]).
+pub(crate) struct DecodeCost<'a> {
+    /// The document's count of the bytes reading covered.
+    pub(crate) scans: &'a StreamScanMemo,
+    /// The size of the document, which the limit of that count grows with.
+    pub(crate) input_bytes: usize,
+    /// The raw bytes were read once before. The span of their object covered that read, so only
+    /// this one is charged.
+    pub(crate) raw_read_before: bool,
+}
+
 /// As in PHP, an indirect reference is neither resolved for `/Filter` nor for `/DecodeParms`:
 /// such an entry is skipped. Charges what the filters produce to `decoded_bytes`, the count a
 /// parser keeps of everything it decoded in one document against
 /// [`ParserLimits::max_total_decompressed_bytes`]: what a decoder made before it failed, and
 /// the bytes of a stream that has no filter and is copied as it is.
+///
+/// Every filter also charges the bytes it reads to the bytes the document covered, before it
+/// runs and whatever it makes: the first one only when the raw bytes were read before.
 pub(crate) fn decode_stream_filters_counted(
     raw_data: &[u8],
     dict: &PdfDictionary,
     limits: &ParserLimits,
     decoded_bytes: &mut u64,
+    cost: DecodeCost<'_>,
 ) -> Result<Vec<u8>> {
     // The filters by position: FPDI skips an entry that is no name, but counts it when it
     // pairs the filters with their /DecodeParms.
@@ -687,6 +703,11 @@ pub(crate) fn decode_stream_filters_counted(
         };
         let parm = decode_parms.get(idx).copied().flatten();
         let input = current.as_deref().unwrap_or(raw_data);
+        // The `Crypt` filter leaves its bytes as they are and reads none.
+        if *filter != "Crypt" && (current.is_some() || cost.raw_read_before) {
+            cost.scans.cover(input.len());
+            check_bytes_covered(cost.scans.covered(), cost.input_bytes, *decoded_bytes)?;
+        }
         let mut next: Option<Vec<u8>> = None;
         match *filter {
             "FlateDecode" | "Fl" => {
@@ -754,7 +775,7 @@ pub(crate) fn decode_stream_filters_counted(
 
 /// `PdfError::LimitExceeded` once what the document decoded so far passes
 /// [`ParserLimits::max_total_decompressed_bytes`].
-fn check_decoded_total(decoded_bytes: &u64, limits: &ParserLimits) -> Result<()> {
+pub(crate) fn check_decoded_total(decoded_bytes: &u64, limits: &ParserLimits) -> Result<()> {
     if *decoded_bytes > limits.max_total_decompressed_bytes as u64 {
         return Err(PdfError::LimitExceeded(format!(
             "decoded streams of this document exceed {} bytes in total",
@@ -781,7 +802,18 @@ pub fn decode_stream_filters(
     limits: &ParserLimits,
 ) -> Result<Vec<u8>> {
     let mut decoded_bytes = 0;
-    decode_stream_filters_counted(raw_data, dict, limits, &mut decoded_bytes)
+    let scans = StreamScanMemo::default();
+    decode_stream_filters_counted(
+        raw_data,
+        dict,
+        limits,
+        &mut decoded_bytes,
+        DecodeCost {
+            scans: &scans,
+            input_bytes: raw_data.len(),
+            raw_read_before: false,
+        },
+    )
 }
 
 /// Applies the `/Predictor` of one `/DecodeParms` dictionary; returns `None` when there is none.

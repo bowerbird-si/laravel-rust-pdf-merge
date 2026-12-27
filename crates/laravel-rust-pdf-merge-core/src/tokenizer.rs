@@ -84,10 +84,10 @@ impl StreamScanMemo {
 
     /// Position of the first `endstream` in `data` at or after `start`.
     ///
-    /// A search covers everything from its start to the first hit or to the end of the document.
-    /// A later search that starts at or after that start, and before its hit, needs no scan; one
-    /// that starts earlier only scans what lies before it. Without this, a document whose streams
-    /// lack `endstream` would be scanned to its end once per stream.
+    /// A search covers everything from its start to the end of its first hit, or to the end of the
+    /// document when there is none. A later search that starts at or after that start, and before
+    /// its hit, needs no scan; one that starts earlier only scans what lies before it. Without
+    /// this, a document whose streams lack `endstream` would be scanned to its end once per stream.
     ///
     /// `data` must be the same document for every call.
     pub(crate) fn find_endstream(&self, data: &[u8], start: usize) -> Option<usize> {
@@ -96,8 +96,11 @@ impl StreamScanMemo {
                 Some(hit) if start >= from && start <= hit => return Some(hit),
                 None if start >= from => return None,
                 None => {
-                    self.cover(from - start);
                     let hit = find_subslice(&data[start..from], b"endstream").map(|at| start + at);
+                    self.cover(
+                        hit.map_or(from, |at| at + b"endstream".len())
+                            .saturating_sub(start),
+                    );
                     if hit.is_some() {
                         self.last.set(Some((start, hit)));
                     }
@@ -106,8 +109,12 @@ impl StreamScanMemo {
                 Some(_) => {}
             }
         }
-        self.cover(data.len() - start);
         let found = find_subslice(&data[start..], b"endstream").map(|at| start + at);
+        self.cover(
+            found
+                .map_or(data.len(), |at| at + b"endstream".len())
+                .saturating_sub(start),
+        );
         self.last.set(Some((start, found)));
         found
     }
@@ -155,6 +162,39 @@ impl<'a> SliceTokenizer<'a> {
                 break;
             }
         }
+    }
+
+    /// Whether `keyword` stands at the cursor as a token of [`Self::next_token`] would give it:
+    /// after white space and comments, and ended by white space, a delimiter or the end of the
+    /// data. The cursor moves past it when it does. What was skipped to find it is counted, so
+    /// that a keyword need not be read as a token, which can be as long as the rest of the data.
+    pub(crate) fn take_keyword(&mut self, keyword: &[u8]) -> bool {
+        let start = self.pos;
+        loop {
+            match self.data.get(self.pos) {
+                Some(&b) if is_pdf_whitespace(b) => self.pos += 1,
+                // A comment is skipped with a line read of at most 1024 bytes, as `next_token` does.
+                Some(b'%') => {
+                    self.pos += 1;
+                    self.read_line_max(1024);
+                }
+                _ => break,
+            }
+        }
+        self.scans.cover(self.pos - start);
+        let Some(bytes) = self.data.get(self.pos..self.pos.saturating_add(keyword.len())) else {
+            return false;
+        };
+        if bytes != keyword {
+            return false;
+        }
+        match self.data.get(self.pos + keyword.len()) {
+            None => {}
+            Some(&next) if is_pdf_whitespace(next) || is_pdf_delimiter(next) => {}
+            Some(_) => return false,
+        }
+        self.pos += keyword.len();
+        true
     }
 
     /// Reads exactly `len` bytes, or nothing when the data ends before (`StreamReader::readBytes`).
@@ -621,8 +661,10 @@ impl<'a> SliceTokenizer<'a> {
             && stream_end <= self.data.len()
         {
             // The declared length is used only when `endstream` follows it (PdfStream::getStream).
+            // Nine bytes after the white space say whether it does: a token read there can be as
+            // long as the rest of the document.
             let mut check = SliceTokenizer::new(self.data, stream_end, self.scans);
-            if check.next_token().as_deref() == Some("endstream") {
+            if check.take_keyword(b"endstream") {
                 self.pos = check.pos();
                 return Ok(PdfStream::new(dict, self.data[stream_start..stream_end].to_vec()));
             }
