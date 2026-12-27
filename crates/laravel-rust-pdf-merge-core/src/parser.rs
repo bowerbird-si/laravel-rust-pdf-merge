@@ -26,7 +26,7 @@ const MAX_FLATTEN_DEPTH: usize = 512;
 /// What reading a document took so far ([`PdfParser::read_cost`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct ReadCost {
-    /// Bytes that reads and searches covered. An honest document reads each of its bytes about once.
+    /// Bytes that reads and searches covered. An honest document reads each of its bytes once or twice.
     pub bytes_covered: u64,
     /// Bytes that decoding streams produced.
     pub bytes_decoded: u64,

@@ -90,7 +90,7 @@ Three behaviours are the same as in PHP and are easy to mistake for gaps:
 
 ## Limits of this port
 
-FPDI limits little: 32 MiB decoded for one stream, a nesting of 20 and 50,000 values in one object. Beyond these, PHP stops when it runs out of memory or time. This port has the limits in [Security](docs/security.md) and stops with `PdfError::LimitExceeded` where a document passes one, so there are documents that PHP merges and this port refuses: one whose streams decode to more than 128 MiB, whose output would be larger than 256 MiB, that reads its own bytes many times over, that takes more than 1,000,000 steps in chains of references and in walks through its page tree, or that holds more than 1,000,000 values in the links of its pages. The limits in `ParserLimits` can be raised; the last three are the same for every document. In the other direction, a stream whose `/Length` is in the gigabytes makes PHP ask for that much memory, where this port reads the stream up to where it ends. A document with a cycle, in a page tree or across `/Prev` sections, is refused with `PdfError::CycleDetected`; FPDI reports a cycle under its other exceptions.
+FPDI limits little: 32 MiB decoded for one stream, a nesting of 20 and 50,000 values in one object. Beyond these, PHP stops when it runs out of memory or time. This port has the limits in [Security](docs/security.md) and stops with `PdfError::LimitExceeded` where a document passes one, so there are documents that PHP merges and this port refuses: one whose streams decode to more than 128 MiB, whose output would be larger than 256 MiB, that reads its own bytes many times over, that takes more than 1,000,000 steps in chains of references and in walks through its page tree, or that holds more than 1,000,000 values in the links of its pages. The limits in `ParserLimits` can be raised; the last three are the same for every document. Bytes count as read more than once each time the reader goes over them: an object that is read again, a search for `endstream` or `trailer` up to the word it finds, the bytes a filter reads, and four bytes for every item of a long `/Contents` or `/Annots` array. In the other direction, a stream whose `/Length` is in the gigabytes makes PHP ask for that much memory, where this port reads the stream up to where it ends. A document with a cycle, in a page tree or across `/Prev` sections, is refused with `PdfError::CycleDetected`; FPDI reports a cycle under its other exceptions.
 
 ## Installation and configuration
 
@@ -106,7 +106,6 @@ See the [Getting started guide](docs/getting-started.md), [Cookbook](docs/cookbo
 <!-- /kit:compatibility -->
 
 <!-- kit:counts -->
-42 tests · 69 PHP fixtures · 3 fuzz targets (counted by `kit readme`)
 43 tests · 69 PHP fixtures · 3 fuzz targets (counted by `kit readme`)
 <!-- /kit:counts -->
 

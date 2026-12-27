@@ -47,7 +47,7 @@ impl Default for StreamScanMemo {
     }
 }
 
-/// The most a document may cost to read. An honest one reads each of its bytes about once; one
+/// The most a document may cost to read. An honest one reads each of its bytes once or twice; one
 /// whose objects lie inside each other reads them many times over. FPDI has no such limit.
 pub(crate) fn check_bytes_covered(covered: u64, input_bytes: usize, decoded_bytes: u64) -> Result<()> {
     let limit = (input_bytes as u64)
