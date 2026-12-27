@@ -8,6 +8,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use crate::error::{PdfError, Result};
+use crate::limits::FREE_CHAIN_NODES;
 use crate::parser::{PdfParser, Resolved};
 use crate::types::{PdfArray, PdfDictionary, PdfIndirectObject, PdfValue, hex_nibble, unescape_pdf_string};
 
@@ -442,6 +443,7 @@ impl<'a> Page<'a> {
         let mut visited: HashSet<u32> = HashSet::from([page.object_number]);
         // The object whose dictionary is looked at.
         let mut current = Rc::clone(page);
+        let mut nodes = 0u64;
         // A parent that is no dictionary ends the walk.
         while let Ok(dict) = dictionary_of(&current) {
             for key in &missing {
@@ -463,6 +465,10 @@ impl<'a> Page<'a> {
                     current = Rc::new(PdfIndirectObject::new(0, 0, PdfValue::Dictionary(inline.clone())));
                 }
                 Resolved::Borrowed(_) => break,
+            }
+            nodes += 1;
+            if nodes > FREE_CHAIN_NODES {
+                self.parser.charge_chain_step()?;
             }
         }
         Ok(())
@@ -575,7 +581,8 @@ impl<'a> Page<'a> {
     }
 
     /// Extracts external URI link annotations normalized to `box_kind` and page rotation
-    /// (`Page::getExternalLinks` in PHP). A link that cannot be read is left out, as in PHP.
+    /// (`Page::getExternalLinks` in PHP). A link that cannot be read is left out, as in PHP;
+    /// a limit that was passed is the error.
     pub fn external_links(&self, box_kind: PageBoundary) -> Result<Vec<ExternalLink>> {
         let object = self.dictionary_object()?;
         let entries = match dictionary_of(&object)?.get("Annots") {
@@ -584,7 +591,7 @@ impl<'a> Page<'a> {
                     PdfValue::Array(entries) => entries.clone(),
                     _ => return Ok(Vec::new()),
                 },
-                Err(_) => return Ok(Vec::new()),
+                Err(error) => return self.parser.passed_over(error, Vec::new()),
             },
             None => return Ok(Vec::new()),
         };
@@ -595,6 +602,7 @@ impl<'a> Page<'a> {
                 links.push(link);
             }
         }
+        self.parser.take_passed_limit()?;
         Ok(links)
     }
 
@@ -637,6 +645,8 @@ impl<'a> Page<'a> {
             PdfValue::HexString(hex) => php_hex2bin(hex)?,
             _ => return None,
         };
+        // The links hold their URI for the output, as they hold the bytes of the page.
+        keep_limit(parser, parser.charge_link_bytes(uri_bytes.len()))?;
         let uri = uri_bytes;
 
         let rect_value = resolve_opt(parser, annot.get("Rect")?)?;
@@ -644,13 +654,13 @@ impl<'a> Page<'a> {
         if rect_value.as_array().map_or(true, |arr| arr.len() != 4) {
             return None;
         }
-        let rect = Rectangle::from_resolved(rect_value, parser).ok()?;
+        let rect = keep_limit(parser, Rectangle::from_resolved(rect_value, parser))?;
         if rect.width() == 0.0 || rect.height() == 0.0 {
             return None;
         }
 
-        let bbox = self.boundary(box_kind, true).ok()??;
-        let rotation = self.rotation().ok()?;
+        let bbox = keep_limit(parser, self.boundary(box_kind, true))??;
+        let rotation = keep_limit(parser, self.rotation())?;
 
         let mut gs = GraphicsState::new();
         gs.translate(-bbox.llx(), -bbox.lly());
@@ -684,6 +694,8 @@ impl<'a> Page<'a> {
                     let x = resolve_opt(parser, &pair[0])?.value().as_f64().ok()?;
                     let y = resolve_opt(parser, &pair[1])?.value().as_f64().ok()?;
                     let (tx, ty) = gs.to_user_space(x, y);
+                    keep_limit(parser, parser.charge_link_value())?;
+                    keep_limit(parser, parser.charge_link_value())?;
                     normalized_quad_points.push(tx);
                     normalized_quad_points.push(ty);
                 }
@@ -709,10 +721,12 @@ impl<'a> Page<'a> {
         ] {
             extra.remove(drop_key);
         }
-        let flattened = match parser.flatten(&PdfValue::Dictionary(extra)).ok()? {
+        let flattened = match keep_limit(parser, parser.flatten(&PdfValue::Dictionary(extra)))? {
             PdfValue::Dictionary(d) => d,
             _ => return None,
         };
+        // The links hold their strings for the output too.
+        keep_limit(parser, parser.charge_link_bytes(string_bytes_in(&flattened)))?;
 
         Some(ExternalLink {
             rect: normalized_rect,
@@ -725,7 +739,35 @@ impl<'a> Page<'a> {
 
 /// A reference or embedded object resolved, `None` when it cannot be.
 fn resolve_opt<'a>(parser: &PdfParser, value: &'a PdfValue) -> Option<Resolved<'a>> {
-    parser.resolve_node(value).ok()
+    keep_limit(parser, parser.resolve_node(value))
+}
+
+/// What a read gave, `None` when it failed and the failure only leaves a link out. A limit that
+/// was passed is kept for the next answer that can be an error.
+fn keep_limit<T>(parser: &PdfParser, result: Result<T>) -> Option<T> {
+    match result {
+        Ok(value) => Some(value),
+        Err(error) => {
+            parser.pass_over(error);
+            None
+        }
+    }
+}
+
+/// The bytes of strings a dictionary holds, literal and hexadecimal ones, at any depth.
+fn string_bytes_in(dict: &PdfDictionary) -> usize {
+    dict.iter().map(|(_, value)| string_bytes_of(value)).sum()
+}
+
+fn string_bytes_of(value: &PdfValue) -> usize {
+    match value {
+        PdfValue::LiteralString(bytes) => bytes.len(),
+        PdfValue::HexString(hex) => hex.len(),
+        PdfValue::Array(items) => items.iter().map(string_bytes_of).sum(),
+        PdfValue::Dictionary(dict) => string_bytes_in(dict),
+        PdfValue::IndirectObject(object) => string_bytes_of(&object.value),
+        _ => 0,
+    }
 }
 
 /// PHP's `hex2bin()`: an even number of hexadecimal digits, nothing else.
@@ -888,6 +930,7 @@ impl PdfReader {
         // an indirect /Kids is an error.
         let mut kids = node_kids(&self.parser, dict, false)?.0;
         let mut visited: HashSet<u32> = HashSet::from([page.object_number]);
+        let mut nodes = 0u64;
         loop {
             // A node without kids makes PHP read every page object in the tree.
             let Some(first) = kids.first() else {
@@ -901,6 +944,10 @@ impl PdfReader {
             }
             let object = self.parser.object_rc(number)?;
             let dict = dictionary_of(&object)?;
+            nodes += 1;
+            if nodes > FREE_CHAIN_NODES {
+                self.parser.charge_chain_step()?;
+            }
             if !is_pages_node(dict) {
                 return Ok(object);
             }
@@ -967,6 +1014,7 @@ impl PdfReader {
         // The nodes being walked, outermost first: their kids and the next one to visit.
         let (kids, is_leaf) = node_kids(&self.parser, root, leaf_shortcut)?;
         let mut stack: Vec<(PdfArray, bool, usize)> = vec![(kids, is_leaf, 0)];
+        let mut nodes = 0u64;
         while let Some((kids, is_leaf, next)) = stack.last_mut() {
             // A node whose kids are all visited is done.
             let Some(reference) = kids.get(*next).cloned() else {
@@ -993,6 +1041,10 @@ impl PdfReader {
                 // PHP asks for the object's /Type, which takes a dictionary.
                 return Err(PdfError::Type("dictionary value expected".to_owned()));
             };
+            nodes += 1;
+            if nodes > FREE_CHAIN_NODES {
+                self.parser.charge_chain_step()?;
+            }
             if is_pages_node(dict) {
                 let (kids, is_leaf) = node_kids(&self.parser, dict, leaf_shortcut)?;
                 stack.push((kids, is_leaf, 0));
