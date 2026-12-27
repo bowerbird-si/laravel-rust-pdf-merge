@@ -4,6 +4,7 @@
 //! and `src/PdfParser/PdfParser.php`.
 
 use std::cell::Cell;
+use std::rc::Rc;
 
 use crate::error::{PdfError, Result};
 use crate::limits::ParserLimits;
@@ -27,14 +28,60 @@ pub(crate) const fn is_pdf_delimiter(b: u8) -> bool {
     )
 }
 
-/// Remembers the outcome of the last search for `endstream` (see [`StreamScanMemo::find_endstream`]).
-#[derive(Debug, Default)]
+/// Remembers the outcome of the last search for `endstream` (see [`StreamScanMemo::find_endstream`])
+/// and counts the bytes that reading a document covered (see [`StreamScanMemo::cover`]).
+#[derive(Debug)]
 pub(crate) struct StreamScanMemo {
     /// The search went from `from` to the end of the document, or up to the first hit.
     last: Cell<Option<(usize, Option<usize>)>>,
+    /// The count of the document, shared with the memos of its object streams.
+    covered: Rc<Cell<u64>>,
+}
+
+impl Default for StreamScanMemo {
+    fn default() -> Self {
+        Self {
+            last: Cell::new(None),
+            covered: Rc::new(Cell::new(0)),
+        }
+    }
+}
+
+/// The most a document may cost to read. An honest one reads each of its bytes about once; one
+/// whose objects lie inside each other reads them many times over. FPDI has no such limit.
+pub(crate) fn check_bytes_covered(covered: u64, input_bytes: usize, decoded_bytes: u64) -> Result<()> {
+    let limit = (input_bytes as u64)
+        .saturating_mul(4)
+        .saturating_add(decoded_bytes.saturating_mul(4))
+        .saturating_add(1 << 20);
+    if covered > limit {
+        return Err(PdfError::LimitExceeded(format!(
+            "reading this document covered more than {limit} bytes"
+        )));
+    }
+    Ok(())
 }
 
 impl StreamScanMemo {
+    /// A memo for another buffer of the same document, an object stream: searches of its own,
+    /// the same count.
+    pub(crate) fn sharing(other: &Self) -> Self {
+        Self {
+            last: Cell::new(None),
+            covered: Rc::clone(&other.covered),
+        }
+    }
+
+    /// Counts the bytes a read or a search covered.
+    pub(crate) fn cover(&self, bytes: usize) {
+        self.covered.set(self.covered.get().saturating_add(bytes as u64));
+    }
+
+    /// The bytes counted so far.
+    pub(crate) fn covered(&self) -> u64 {
+        self.covered.get()
+    }
+
     /// Position of the first `endstream` in `data` at or after `start`.
     ///
     /// A search covers everything from its start to the first hit or to the end of the document.
@@ -49,6 +96,7 @@ impl StreamScanMemo {
                 Some(hit) if start >= from && start <= hit => return Some(hit),
                 None if start >= from => return None,
                 None => {
+                    self.cover(from - start);
                     let hit = find_subslice(&data[start..from], b"endstream").map(|at| start + at);
                     if hit.is_some() {
                         self.last.set(Some((start, hit)));
@@ -58,6 +106,7 @@ impl StreamScanMemo {
                 Some(_) => {}
             }
         }
+        self.cover(data.len() - start);
         let found = find_subslice(&data[start..], b"endstream").map(|at| start + at);
         self.last.set(Some((start, found)));
         found
@@ -309,7 +358,8 @@ impl<'a> SliceTokenizer<'a> {
     ///
     /// PHP reads that value through a new `readValue()` call at nesting level 0, so one `N G obj`
     /// can sit inside another as often as a file likes. The heads met on the way are collected and
-    /// wrapped around the value, innermost first, instead of nesting a Rust call for each.
+    /// wrapped around the value, innermost first, instead of nesting a Rust call for each. At most
+    /// `max_nested_object_level` heads stand around one value; FPDI has no limit here.
     fn read_indirect_object<F>(
         &mut self,
         obj_num: u32,
@@ -333,6 +383,13 @@ impl<'a> SliceTokenizer<'a> {
                     // PHP reads the value of each head with a counter of its own.
                     *value_count = 1;
                     let (n, g) = object_head(n, g, "object")?;
+                    // One head is current and the others wait; a further one is one too many.
+                    if heads.len() + 1 >= limits.max_nested_object_level {
+                        return Err(PdfError::LimitExceeded(format!(
+                            "maximum nested object depth ({}) exceeded",
+                            limits.max_nested_object_level
+                        )));
+                    }
                     heads.push(head);
                     head = (n, g);
                     continue;

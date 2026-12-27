@@ -15,12 +15,18 @@ use crate::types::{PdfDictionary, PdfValue, hex_nibble};
 ///
 /// Enforces `max_bytes` while inflating so zlib bombs are rejected without unbounded allocation.
 pub fn decode_flate(data: &[u8], max_bytes: usize) -> Result<Vec<u8>> {
+    decode_flate_counted(data, max_bytes, &mut 0)
+}
+
+/// [`decode_flate`], adding to `produced` what each attempt decodes before it ends, also when it
+/// fails: a decoder that fails after making its output costs the same as one that does not.
+fn decode_flate_counted(data: &[u8], max_bytes: usize, produced: &mut u64) -> Result<Vec<u8>> {
     if data.is_empty() {
         return Ok(Vec::new());
     }
 
     // Primary path: standard zlib stream (RFC 1950)
-    match read_bounded(ZlibDecoder::new(data), max_bytes) {
+    match read_bounded(ZlibDecoder::new(data), max_bytes, produced) {
         Ok(out) => return Ok(out),
         Err(PdfError::LimitExceeded(msg)) => return Err(PdfError::LimitExceeded(msg)),
         Err(_) => {}
@@ -30,14 +36,14 @@ pub fn decode_flate(data: &[u8], max_bytes: usize) -> Result<Vec<u8>> {
     // header of the data, so what follows is read as a deflate stream, and whatever was decoded
     // before an error is kept: a stream without its checksum yields its content this way.
     if data.len() > 2 {
-        match read_partial(DeflateDecoder::new(&data[2..]), max_bytes) {
+        match read_partial(DeflateDecoder::new(&data[2..]), max_bytes, produced) {
             Ok(out) if !out.is_empty() => return Ok(out),
             Err(PdfError::LimitExceeded(msg)) => return Err(PdfError::LimitExceeded(msg)),
             _ => {}
         }
 
         // Fallback 2: the same deflate stream, this time complete (matching FPDI's `gzinflate`).
-        match read_bounded(DeflateDecoder::new(&data[2..]), max_bytes) {
+        match read_bounded(DeflateDecoder::new(&data[2..]), max_bytes, produced) {
             Ok(out) => return Ok(out),
             Err(PdfError::LimitExceeded(msg)) => return Err(PdfError::LimitExceeded(msg)),
             Err(_) => {}
@@ -50,7 +56,7 @@ pub fn decode_flate(data: &[u8], max_bytes: usize) -> Result<Vec<u8>> {
 }
 
 /// Reads what the decoder gives before it fails or runs out of input; only the size limit is an error.
-fn read_partial<R: Read>(mut reader: R, max_bytes: usize) -> Result<Vec<u8>> {
+fn read_partial<R: Read>(mut reader: R, max_bytes: usize, produced: &mut u64) -> Result<Vec<u8>> {
     let mut out = Vec::new();
     let mut buf = [0u8; 16 * 1024];
     while let Ok(n) = reader.read(&mut buf) {
@@ -58,35 +64,44 @@ fn read_partial<R: Read>(mut reader: R, max_bytes: usize) -> Result<Vec<u8>> {
             break;
         }
         if out.len().saturating_add(n) > max_bytes {
+            *produced = produced.saturating_add(out.len() as u64);
             return Err(PdfError::LimitExceeded(format!(
                 "decompressed stream exceeds maximum size of {max_bytes} bytes"
             )));
         }
         out.extend_from_slice(&buf[..n]);
     }
+    *produced = produced.saturating_add(out.len() as u64);
     Ok(out)
 }
 
-fn read_bounded<R: Read>(reader: R, max_bytes: usize) -> Result<Vec<u8>> {
+/// Reads a whole stream. What was read before an error is added to `produced` with the rest.
+fn read_bounded<R: Read>(reader: R, max_bytes: usize, produced: &mut u64) -> Result<Vec<u8>> {
     let limit = max_bytes.saturating_add(1) as u64;
     let mut limited = reader.take(limit);
     let mut out = Vec::new();
     let mut buf = [0u8; 16 * 1024];
 
     loop {
-        let n = limited
-            .read(&mut buf)
-            .map_err(|e| PdfError::Filter(format!("deflate stream error: {e}")))?;
+        let n = match limited.read(&mut buf) {
+            Ok(n) => n,
+            Err(e) => {
+                *produced = produced.saturating_add(out.len() as u64);
+                return Err(PdfError::Filter(format!("deflate stream error: {e}")));
+            }
+        };
         if n == 0 {
             break;
         }
         if out.len().saturating_add(n) > max_bytes {
+            *produced = produced.saturating_add(out.len() as u64);
             return Err(PdfError::LimitExceeded(format!(
                 "decompressed stream exceeds maximum size of {max_bytes} bytes"
             )));
         }
         out.extend_from_slice(&buf[..n]);
     }
+    *produced = produced.saturating_add(out.len() as u64);
     Ok(out)
 }
 
@@ -94,6 +109,16 @@ fn read_bounded<R: Read>(reader: R, max_bytes: usize) -> Result<Vec<u8>> {
 ///
 /// Enforces `max_bytes` on every emitted sequence to guard against LZW expansion bombs.
 pub fn decode_lzw(data: &[u8], early_change: bool, max_bytes: usize) -> Result<Vec<u8>> {
+    decode_lzw_counted(data, early_change, max_bytes, &mut 0)
+}
+
+/// [`decode_lzw`], adding to `produced` what it decodes, also when a code stops it.
+fn decode_lzw_counted(
+    data: &[u8],
+    early_change: bool,
+    max_bytes: usize,
+    produced: &mut u64,
+) -> Result<Vec<u8>> {
     if data.is_empty() {
         return Ok(Vec::new());
     }
@@ -163,11 +188,13 @@ pub fn decode_lzw(data: &[u8], early_change: bool, max_bytes: usize) -> Result<V
         };
 
         if out.len().saturating_add(entry.len()) > max_bytes {
+            *produced = produced.saturating_add((out.len() + entry.len()) as u64);
             return Err(PdfError::LimitExceeded(format!(
                 "LZW decoded stream exceeds maximum size of {max_bytes} bytes"
             )));
         }
         out.extend_from_slice(&entry);
+        *produced = produced.saturating_add(entry.len() as u64);
         prev_code = Some(code);
     }
 
@@ -223,13 +250,25 @@ fn next_lzw_code(
 
 /// Decodes an `ASCII85Decode` (`/ASCII85Decode` or `/A85`) stream (`Ascii85::decode` in PHP).
 pub fn decode_ascii85(data: &[u8], max_bytes: usize) -> Result<Vec<u8>> {
+    decode_ascii85_counted(data, max_bytes, &mut 0)
+}
+
+/// [`decode_ascii85`], adding to `produced` what it decodes, also when a character stops it.
+fn decode_ascii85_counted(data: &[u8], max_bytes: usize, produced: &mut u64) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    let result = decode_ascii85_into(data, max_bytes, &mut out);
+    *produced = produced.saturating_add(out.len() as u64);
+    result?;
+    Ok(out)
+}
+
+fn decode_ascii85_into(data: &[u8], max_bytes: usize, out: &mut Vec<u8>) -> Result<()> {
     let filtered: Vec<u8> = data
         .iter()
         .copied()
         .filter(|b| !b.is_ascii_whitespace())
         .collect();
 
-    let mut out = Vec::new();
     let mut state: usize = 0;
     let mut chn = [0u64; 5];
     let mut k = 0;
@@ -330,14 +369,26 @@ pub fn decode_ascii85(data: &[u8], max_bytes: usize) -> Result<Vec<u8>> {
         _ => {}
     }
 
-    Ok(out)
+    Ok(())
 }
 
 /// Decodes an `ASCIIHexDecode` (`/ASCIIHexDecode` or `/AHx`) stream (`AsciiHex::decode` in PHP).
 pub fn decode_ascii_hex(data: &[u8], max_bytes: usize) -> Result<Vec<u8>> {
+    decode_ascii_hex_counted(data, max_bytes, &mut 0)
+}
+
+/// [`decode_ascii_hex`], adding to `produced` what it decodes, also when it stops early.
+fn decode_ascii_hex_counted(data: &[u8], max_bytes: usize, produced: &mut u64) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    let result = decode_ascii_hex_into(data, max_bytes, &mut out);
+    *produced = produced.saturating_add(out.len() as u64);
+    result?;
+    Ok(out)
+}
+
+fn decode_ascii_hex_into(data: &[u8], max_bytes: usize, out: &mut Vec<u8>) -> Result<()> {
     // Stop at trailing '>' (matching PHP's rtrim + hex extraction)
     let end = data.iter().position(|&b| b == b'>').unwrap_or(data.len());
-    let mut out = Vec::new();
     let mut high: Option<u8> = None;
 
     for &b in &data[..end] {
@@ -364,7 +415,7 @@ pub fn decode_ascii_hex(data: &[u8], max_bytes: usize) -> Result<Vec<u8>> {
         out.push(hi << 4);
     }
 
-    Ok(out)
+    Ok(())
 }
 
 /// Encodes bytes as lowercase hexadecimal (`AsciiHex::encode` in PHP).
@@ -398,8 +449,54 @@ pub fn decode_predictor(
     columns: usize,
     max_bytes: usize,
 ) -> Result<Vec<u8>> {
+    decode_predictor_counted(
+        data,
+        predictor,
+        colors,
+        bits_per_component,
+        columns,
+        max_bytes,
+        &mut 0,
+    )
+}
+
+/// [`decode_predictor`], adding to `produced` the rows it makes, also when one stops it.
+fn decode_predictor_counted(
+    data: &[u8],
+    predictor: i64,
+    colors: usize,
+    bits_per_component: usize,
+    columns: usize,
+    max_bytes: usize,
+    produced: &mut u64,
+) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    let result = decode_predictor_into(
+        data,
+        predictor,
+        colors,
+        bits_per_component,
+        columns,
+        max_bytes,
+        &mut out,
+    );
+    *produced = produced.saturating_add(out.len() as u64);
+    result?;
+    Ok(out)
+}
+
+fn decode_predictor_into(
+    data: &[u8],
+    predictor: i64,
+    colors: usize,
+    bits_per_component: usize,
+    columns: usize,
+    max_bytes: usize,
+    out: &mut Vec<u8>,
+) -> Result<()> {
     if predictor <= 1 {
-        return Ok(data.to_vec());
+        *out = data.to_vec();
+        return Ok(());
     }
     if colors == 0 || colors > MAX_PREDICTOR_COLORS || columns == 0 || columns > MAX_PREDICTOR_COLUMNS {
         return Err(PdfError::Filter(format!(
@@ -427,7 +524,7 @@ pub fn decode_predictor(
                 "predictor output exceeds maximum size of {max_bytes} bytes"
             )));
         }
-        let mut out = data.to_vec();
+        *out = data.to_vec();
         for row in out.chunks_mut(row_bytes) {
             if bits_per_component == 8 {
                 for i in bytes_per_pixel..row.len() {
@@ -444,12 +541,12 @@ pub fn decode_predictor(
                 }
             }
         }
-        return Ok(out);
+        return Ok(());
     }
 
     if (10..=15).contains(&predictor) {
         if data.is_empty() {
-            return Ok(Vec::new());
+            return Ok(());
         }
         // Each row is a filter byte followed by `row_bytes` bytes; the last may be shorter.
         let stride = row_bytes + 1;
@@ -465,7 +562,6 @@ pub fn decode_predictor(
 
         // A row buffer never needs more room than the data holds.
         let row_len = row_bytes.min(data.len());
-        let mut out = Vec::new();
         let mut prev_row = vec![0u8; row_len];
         let mut curr_row = vec![0u8; row_len];
 
@@ -509,7 +605,7 @@ pub fn decode_predictor(
             prev_row[..actual_len].copy_from_slice(&curr_row[..actual_len]);
         }
 
-        return Ok(out);
+        return Ok(());
     }
 
     Err(PdfError::Filter(format!(
@@ -540,7 +636,8 @@ fn paeth_predictor(a: u8, b: u8, c: u8) -> u8 {
 /// As in PHP, an indirect reference is neither resolved for `/Filter` nor for `/DecodeParms`:
 /// such an entry is skipped. Charges what the filters produce to `decoded_bytes`, the count a
 /// parser keeps of everything it decoded in one document against
-/// [`ParserLimits::max_total_decompressed_bytes`].
+/// [`ParserLimits::max_total_decompressed_bytes`]: what a decoder made before it failed, and
+/// the bytes of a stream that has no filter and is copied as it is.
 pub(crate) fn decode_stream_filters_counted(
     raw_data: &[u8],
     dict: &PdfDictionary,
@@ -550,7 +647,7 @@ pub(crate) fn decode_stream_filters_counted(
     // The filters by position: FPDI skips an entry that is no name, but counts it when it
     // pairs the filters with their /DecodeParms.
     let filters: Vec<Option<&str>> = match dict.get("Filter") {
-        None | Some(PdfValue::Null) => return Ok(raw_data.to_vec()),
+        None | Some(PdfValue::Null) => Vec::new(),
         Some(PdfValue::Name(name)) => vec![Some(name.as_str())],
         Some(PdfValue::Array(arr)) => arr
             .iter()
@@ -559,10 +656,12 @@ pub(crate) fn decode_stream_filters_counted(
                 _ => None,
             })
             .collect(),
-        _ => return Ok(raw_data.to_vec()),
+        _ => Vec::new(),
     };
 
     if filters.is_empty() {
+        *decoded_bytes = decoded_bytes.saturating_add(raw_data.len() as u64);
+        check_decoded_total(decoded_bytes, limits)?;
         return Ok(raw_data.to_vec());
     }
 
@@ -580,6 +679,7 @@ pub(crate) fn decode_stream_filters_counted(
     };
 
     // The first filter reads `raw_data`; each later one the output of the one before.
+    let max_stream = limits.max_decompressed_stream_bytes;
     let mut current: Option<Vec<u8>> = None;
     for (idx, filter) in filters.iter().enumerate() {
         let Some(filter) = filter else {
@@ -590,10 +690,11 @@ pub(crate) fn decode_stream_filters_counted(
         let mut next: Option<Vec<u8>> = None;
         match *filter {
             "FlateDecode" | "Fl" => {
-                let mut decoded = decode_flate(input, limits.max_decompressed_stream_bytes)?;
+                let mut decoded = decode_flate_counted(input, max_stream, decoded_bytes)
+                    .map_err(|error| total_or_error(decoded_bytes, limits, error))?;
                 if let Some(p) = parm
                     && let Some(predicted) =
-                        apply_decode_parms(&decoded, p, limits.max_decompressed_stream_bytes)?
+                        apply_decode_parms(&decoded, p, max_stream, limits, decoded_bytes)?
                 {
                     decoded = predicted;
                 }
@@ -604,20 +705,27 @@ pub(crate) fn decode_stream_filters_counted(
                     .and_then(|p| p.get("EarlyChange"))
                     .and_then(|v| v.as_i64().ok())
                     != Some(0);
-                let mut decoded = decode_lzw(input, early_change, limits.max_decompressed_stream_bytes)?;
+                let mut decoded = decode_lzw_counted(input, early_change, max_stream, decoded_bytes)
+                    .map_err(|error| total_or_error(decoded_bytes, limits, error))?;
                 if let Some(p) = parm
                     && let Some(predicted) =
-                        apply_decode_parms(&decoded, p, limits.max_decompressed_stream_bytes)?
+                        apply_decode_parms(&decoded, p, max_stream, limits, decoded_bytes)?
                 {
                     decoded = predicted;
                 }
                 next = Some(decoded);
             }
             "ASCII85Decode" | "A85" => {
-                next = Some(decode_ascii85(input, limits.max_decompressed_stream_bytes)?);
+                next = Some(
+                    decode_ascii85_counted(input, max_stream, decoded_bytes)
+                        .map_err(|error| total_or_error(decoded_bytes, limits, error))?,
+                );
             }
             "ASCIIHexDecode" | "AHx" => {
-                next = Some(decode_ascii_hex(input, limits.max_decompressed_stream_bytes)?);
+                next = Some(
+                    decode_ascii_hex_counted(input, max_stream, decoded_bytes)
+                        .map_err(|error| total_or_error(decoded_bytes, limits, error))?,
+                );
             }
             "Crypt" => {
                 // As FPDI 2.6.12 handles it: the data is left as it is unless the filter is
@@ -635,19 +743,34 @@ pub(crate) fn decode_stream_filters_counted(
                 return Err(PdfError::UnsupportedFilter(other.to_owned()));
             }
         }
+        check_decoded_total(decoded_bytes, limits)?;
         if let Some(decoded) = next {
-            *decoded_bytes = decoded_bytes.saturating_add(decoded.len() as u64);
-            if *decoded_bytes > limits.max_total_decompressed_bytes as u64 {
-                return Err(PdfError::LimitExceeded(format!(
-                    "decoded streams of this document exceed {} bytes in total",
-                    limits.max_total_decompressed_bytes
-                )));
-            }
             current = Some(decoded);
         }
     }
 
     Ok(current.unwrap_or_else(|| raw_data.to_vec()))
+}
+
+/// `PdfError::LimitExceeded` once what the document decoded so far passes
+/// [`ParserLimits::max_total_decompressed_bytes`].
+fn check_decoded_total(decoded_bytes: &u64, limits: &ParserLimits) -> Result<()> {
+    if *decoded_bytes > limits.max_total_decompressed_bytes as u64 {
+        return Err(PdfError::LimitExceeded(format!(
+            "decoded streams of this document exceed {} bytes in total",
+            limits.max_total_decompressed_bytes
+        )));
+    }
+    Ok(())
+}
+
+/// A decoder's own error, which a caller may pass over, unless what the document decoded so
+/// far passes the total: then that is the error.
+fn total_or_error(decoded_bytes: &u64, limits: &ParserLimits, error: PdfError) -> PdfError {
+    if matches!(error, PdfError::LimitExceeded(_)) {
+        return error;
+    }
+    check_decoded_total(decoded_bytes, limits).err().unwrap_or(error)
 }
 
 /// Applies every filter declared in `dict` (`/Filter` and `/DecodeParms`) to `raw_data`
@@ -662,7 +785,14 @@ pub fn decode_stream_filters(
 }
 
 /// Applies the `/Predictor` of one `/DecodeParms` dictionary; returns `None` when there is none.
-fn apply_decode_parms(data: &[u8], parm: &PdfDictionary, max_bytes: usize) -> Result<Option<Vec<u8>>> {
+/// Charges what the predictor makes to `decoded_bytes`, also when a row stops it.
+fn apply_decode_parms(
+    data: &[u8],
+    parm: &PdfDictionary,
+    max_bytes: usize,
+    limits: &ParserLimits,
+    decoded_bytes: &mut u64,
+) -> Result<Option<Vec<u8>>> {
     let predictor = parm.get("Predictor").and_then(|v| v.as_i64().ok()).unwrap_or(1);
     if predictor <= 1 {
         return Ok(None);
@@ -678,13 +808,15 @@ fn apply_decode_parms(data: &[u8], parm: &PdfDictionary, max_bytes: usize) -> Re
         return Err(PdfError::Filter("negative or zero DecodeParms values".to_owned()));
     }
 
-    decode_predictor(
+    decode_predictor_counted(
         data,
         predictor,
         colors as usize,
         bpc as usize,
         columns as usize,
         max_bytes,
+        decoded_bytes,
     )
     .map(Some)
+    .map_err(|error| total_or_error(decoded_bytes, limits, error))
 }

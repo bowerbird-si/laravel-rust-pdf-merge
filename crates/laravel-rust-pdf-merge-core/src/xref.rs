@@ -10,7 +10,7 @@ use crate::error::{PdfError, Result};
 use crate::filters::decode_stream_filters_counted;
 use crate::limits::ParserLimits;
 use crate::parser::{php_int_prefix, php_number_prefix};
-use crate::tokenizer::{SliceTokenizer, StreamScanMemo, find_subslice, rfind_subslice};
+use crate::tokenizer::{SliceTokenizer, StreamScanMemo, check_bytes_covered, find_subslice, rfind_subslice};
 use crate::types::{PdfDictionary, PdfStream, PdfValue};
 
 /// Location of an indirect object recorded in a cross-reference table or stream.
@@ -128,13 +128,8 @@ impl CrossReference {
         let mut sections: Vec<XrefSection> = Vec::new();
         let mut hybrid_entries: Vec<(u32, XrefEntry)> = Vec::new();
         let mut total_entries_seen: usize = 0;
-        // Start and result of the last search of a table for its "trailer" keyword, and how many
-        // bytes all such searches covered together.
+        // Start and result of the last search of a table for its "trailer" keyword.
         let mut trailer_scan: Option<(usize, Option<usize>)> = None;
-        let mut trailer_scan_bytes: usize = 0;
-        // Each search of a table for its "trailer" keyword covers that table once in a document
-        // that has one; a hostile one can make the searches cover the document many times over.
-        let trailer_scan_limit = data.len().saturating_mul(2).saturating_add(1 << 20);
         let mut offset = Some(start_offset);
 
         while let Some(section_offset) = offset {
@@ -157,7 +152,6 @@ impl CrossReference {
                     scans,
                     decoded_bytes,
                     trailer_scan,
-                    &mut trailer_scan_bytes,
                 )
             };
             let section = match read(effective_header_offset, &mut trailer_scan) {
@@ -170,11 +164,7 @@ impl CrossReference {
                 }
                 Err(failure) => return Err(failure.into()),
             };
-            if trailer_scan_bytes > trailer_scan_limit {
-                return Err(PdfError::LimitExceeded(format!(
-                    "searching for the trailers of the cross-reference tables covered more than {trailer_scan_limit} bytes"
-                )));
-            }
+            check_bytes_covered(scans.covered(), data.len(), *decoded_bytes)?;
 
             check_encryption(&section.trailer)?;
 
@@ -194,7 +184,6 @@ impl CrossReference {
                     scans,
                     decoded_bytes,
                     &mut None,
-                    &mut trailer_scan_bytes,
                 )
             {
                 hybrid_entries.extend(stm_section.entries.iter().rev().cloned());
@@ -222,8 +211,10 @@ impl CrossReference {
             {
                 subsections[0].1 = 0;
             }
-            section.entries = fixed_table_entries(data, &subsections, limits, &mut total_entries_seen)?;
+            section.entries =
+                fixed_table_entries(data, &subsections, limits, &mut total_entries_seen, scans)?;
         }
+        check_bytes_covered(scans.covered(), data.len(), *decoded_bytes)?;
 
         // Within a section a later entry for an object wins; a section comes before the hybrid
         // stream it names.
@@ -293,6 +284,7 @@ fn find_startxref(data: &[u8], limits: &ParserLimits, scans: &StreamScanMemo) ->
     let window_len = limits.trailer_search_length.min(data.len());
     let window_start = data.len() - window_len;
     let window = &data[window_start..];
+    scans.cover(window_len);
 
     let (rel_pos, kw_len) = if let Some(p) = rfind_subslice(window, b"startxref") {
         (p, 9)
@@ -335,7 +327,6 @@ fn read_xref_section(
     scans: &StreamScanMemo,
     decoded_bytes: &mut u64,
     trailer_scan: &mut Option<(usize, Option<usize>)>,
-    trailer_scan_bytes: &mut usize,
 ) -> XrefResult<XrefSection> {
     let incorrect_type = |what: &str| {
         XrefFailure::InvalidData(PdfError::CrossReference(format!(
@@ -360,6 +351,8 @@ fn read_xref_section(
         })
         .map_err(XrefFailure::Other)?
         .ok_or_else(|| incorrect_type("nothing to read"))?;
+    // The head of the section, and the bytes of a stream, which are copied from the document.
+    scans.cover(tok.pos().saturating_sub(offset));
 
     match &init {
         PdfValue::Token(kw) if kw == "xref" => {
@@ -367,14 +360,9 @@ fn read_xref_section(
             // PHP falls back to reading the table line by line when the fixed 20-byte layout fails.
             match read_fixed_xref_table(data, after_xref, limits, scans) {
                 Ok(section) => Ok(section),
-                Err(_) => read_line_xref_table(
-                    data,
-                    after_xref,
-                    limits,
-                    total_entries_seen,
-                    trailer_scan,
-                    trailer_scan_bytes,
-                ),
+                Err(_) => {
+                    read_line_xref_table(data, after_xref, limits, total_entries_seen, trailer_scan, scans)
+                }
             }
         }
         PdfValue::IndirectObject(obj) => {
@@ -482,12 +470,11 @@ fn read_fixed_xref_table(
             }
             validity_checked = true;
         }
-        match subsections
-            .iter_mut()
-            .find(|(position, _, _)| *position == entries_pos)
-        {
-            Some(entry) => *entry = (entries_pos, start_object, entry_count),
-            None => subsections.push((entries_pos, start_object, entry_count)),
+        // The reader only moves forward, so a header can name the position of the last one and
+        // of no other: a search through all of them would grow with the square of their number.
+        match subsections.last_mut() {
+            Some(entry) if entry.0 == entries_pos => *entry = (entries_pos, start_object, entry_count),
+            _ => subsections.push((entries_pos, start_object, entry_count)),
         }
         let last = entries_pos.saturating_add((entry_count as usize).saturating_mul(20));
         last_line_start = Some(last);
@@ -496,6 +483,7 @@ fn read_fixed_xref_table(
     if let Some(last) = last_line_start {
         tok.set_pos(last);
     }
+    scans.cover(tok.pos().saturating_sub(start_pos));
 
     if subsections.is_empty() {
         return Err(XrefFailure::Other(PdfError::CrossReference(
@@ -525,12 +513,19 @@ fn fixed_table_entries(
     subsections: &[(usize, i64, i64)],
     limits: &ParserLimits,
     total_entries_seen: &mut usize,
+    scans: &StreamScanMemo,
 ) -> Result<Vec<(u32, XrefEntry)>> {
     // In table order, an object number once: PHP takes an object from the first subsection
     // that lists it.
     let mut decided: HashSet<u32> = HashSet::new();
     let mut entries = Vec::new();
     for (base, start_object, entry_count) in subsections {
+        // The entries the document holds; a count may run past its end.
+        scans.cover(
+            (*entry_count as usize)
+                .saturating_mul(20)
+                .min(data.len().saturating_sub(*base)),
+        );
         for i in 0..*entry_count {
             let Some(at) = usize::try_from(*base as i128 + i128::from(i) * 20).ok() else {
                 break;
@@ -584,16 +579,18 @@ fn read_line_xref_table(
     limits: &ParserLimits,
     total_entries_seen: &mut usize,
     trailer_scan: &mut Option<(usize, Option<usize>)>,
-    trailer_scan_bytes: &mut usize,
+    scans: &StreamScanMemo,
 ) -> XrefResult<XrefSection> {
     // The table ends at the next "trailer" keyword, wherever it is.
-    let rel_trailer = find_trailer(data, start_pos, trailer_scan, trailer_scan_bytes).ok_or_else(|| {
+    let rel_trailer = find_trailer(data, start_pos, trailer_scan, scans).ok_or_else(|| {
         XrefFailure::Other(PdfError::CrossReference(
             "unexpected end of cross reference: \"trailer\" keyword not found".to_owned(),
         ))
     })?;
 
     let xref_text = &data[start_pos..rel_trailer];
+    // The table is read line by line, after the search for its end.
+    scans.cover(xref_text.len());
     // The line endings in the first 100 bytes decide how the table is split into lines.
     let endings = line_endings(&xref_text[..xref_text.len().min(100)]);
     if endings.is_empty() {
@@ -728,7 +725,7 @@ fn find_trailer(
     data: &[u8],
     start: usize,
     scan: &mut Option<(usize, Option<usize>)>,
-    scanned: &mut usize,
+    scans: &StreamScanMemo,
 ) -> Option<usize> {
     if let Some((from, found)) = *scan {
         match found {
@@ -737,7 +734,7 @@ fn find_trailer(
             None if start >= from => return None,
             None => {
                 let hit = find_subslice(&data[start..from], b"trailer").map(|at| start + at);
-                *scanned = scanned.saturating_add(from - start);
+                scans.cover(from - start);
                 if hit.is_some() {
                     *scan = Some((start, hit));
                 }
@@ -747,7 +744,7 @@ fn find_trailer(
         }
     }
     let found = find_subslice(&data[start..], b"trailer").map(|at| start + at);
-    *scanned = scanned.saturating_add(data.len() - start);
+    scans.cover(data.len() - start);
     *scan = Some((start, found));
     found
 }

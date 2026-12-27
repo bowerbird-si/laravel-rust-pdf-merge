@@ -8,8 +8,10 @@ use std::rc::Rc;
 
 use crate::error::{PdfError, Result};
 use crate::filters::decode_stream_filters_counted;
-use crate::limits::ParserLimits;
-use crate::tokenizer::{SliceTokenizer, StreamScanMemo, find_subslice, parse_pdf_number};
+use crate::limits::{MAX_CHAIN_STEPS, MAX_LINK_VALUES, ParserLimits};
+use crate::tokenizer::{
+    SliceTokenizer, StreamScanMemo, check_bytes_covered, find_subslice, parse_pdf_number,
+};
 use crate::types::{PdfDictionary, PdfIndirectObject, PdfStream, PdfValue, unescape_pdf_name};
 use crate::xref::{CrossReference, XrefEntry};
 
@@ -20,6 +22,20 @@ const HEADER_SCAN_BYTES: usize = 100_100;
 /// Deepest nesting [`PdfParser::flatten`] follows. Each level is an indirect object, or a
 /// container inside one; FPDI has no limit and runs out of stack on a long chain.
 const MAX_FLATTEN_DEPTH: usize = 512;
+
+/// What reading a document took so far ([`PdfParser::read_cost`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ReadCost {
+    /// Bytes that reads and searches covered. An honest document reads each of its bytes about once.
+    pub bytes_covered: u64,
+    /// Bytes that decoding streams produced.
+    pub bytes_decoded: u64,
+    /// Steps taken beyond the first in chains of references, and beyond the free nodes of walks
+    /// up `/Parent` or down `/Pages`.
+    pub chain_steps: u64,
+    /// Values that the links of the document hold.
+    pub link_values: u64,
+}
 
 /// Decoded contents of a PDF 1.5+ `/Type /ObjStm` compressed object stream.
 #[derive(Debug)]
@@ -67,6 +83,14 @@ pub struct PdfParser {
     /// Bytes produced by decoding streams so far.
     decoded_bytes: Cell<u64>,
     stream_scans: StreamScanMemo,
+    /// Steps taken beyond the first in a reference chain and beyond the free nodes of a page tree walk.
+    chain_steps: Cell<u64>,
+    /// Values flattened for the links of the document and numbers of their quad points.
+    link_values: Cell<u64>,
+    /// Bytes of URIs and strings that the links hold for the output.
+    link_bytes: Cell<u64>,
+    /// A limit passed while a read passed errors over; the next answer that can be an error carries it.
+    limit_passed: RefCell<Option<PdfError>>,
 }
 
 impl PdfParser {
@@ -94,6 +118,10 @@ impl PdfParser {
             objects_parsed_count: Cell::new(0),
             decoded_bytes: Cell::new(0),
             stream_scans: StreamScanMemo::default(),
+            chain_steps: Cell::new(0),
+            link_values: Cell::new(0),
+            link_bytes: Cell::new(0),
+            limit_passed: RefCell::new(None),
         })
     }
 
@@ -107,6 +135,89 @@ impl PdfParser {
     #[must_use]
     pub fn raw_bytes(&self) -> &[u8] {
         &self.data
+    }
+
+    /// Refuses the document once reading it covered more bytes than [`check_bytes_covered`] allows.
+    fn check_read_cost(&self) -> Result<()> {
+        check_bytes_covered(
+            self.stream_scans.covered(),
+            self.data.len(),
+            self.decoded_bytes.get(),
+        )
+    }
+
+    /// Counts a step of a chain: a reference followed onto another, or a node of a page tree walk
+    /// beyond its free ones.
+    pub(crate) fn charge_chain_step(&self) -> Result<()> {
+        let steps = self.chain_steps.get().saturating_add(1);
+        self.chain_steps.set(steps);
+        if steps > MAX_CHAIN_STEPS {
+            return Err(PdfError::LimitExceeded(format!(
+                "following references and walking the page tree took more than {MAX_CHAIN_STEPS} steps"
+            )));
+        }
+        Ok(())
+    }
+
+    /// Counts a value a link holds: one of its flattened dictionary, or a number of its quad points.
+    pub(crate) fn charge_link_value(&self) -> Result<()> {
+        let values = self.link_values.get().saturating_add(1);
+        self.link_values.set(values);
+        if values > MAX_LINK_VALUES {
+            return Err(PdfError::LimitExceeded(format!(
+                "the links of this document hold more than {MAX_LINK_VALUES} values"
+            )));
+        }
+        Ok(())
+    }
+
+    /// Counts bytes that a link holds for the output, its URI and its strings, against
+    /// [`ParserLimits::max_output_bytes`] as the bytes of the output are counted.
+    pub(crate) fn charge_link_bytes(&self, bytes: usize) -> Result<()> {
+        let held = self.link_bytes.get().saturating_add(bytes as u64);
+        self.link_bytes.set(held);
+        if held > self.limits.max_output_bytes as u64 {
+            return Err(PdfError::LimitExceeded(format!(
+                "links hold more than {} bytes for the output",
+                self.limits.max_output_bytes
+            )));
+        }
+        Ok(())
+    }
+
+    /// Keeps a limit that was passed where an error only leaves a link out.
+    pub(crate) fn pass_over(&self, error: PdfError) {
+        if matches!(error, PdfError::LimitExceeded(_)) {
+            *self.limit_passed.borrow_mut() = Some(error);
+        }
+    }
+
+    /// What a reader that passes errors over answers with one: a limit that was passed is the
+    /// error, anything else is `none`.
+    pub(crate) fn passed_over<T>(&self, error: PdfError, none: T) -> Result<T> {
+        match error {
+            exceeded @ PdfError::LimitExceeded(_) => Err(exceeded),
+            _ => Ok(none),
+        }
+    }
+
+    /// The limit that was passed while errors were passed over, if one was.
+    pub(crate) fn take_passed_limit(&self) -> Result<()> {
+        match self.limit_passed.borrow_mut().take() {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
+    }
+
+    /// What reading the document took so far, each count against the limit that stops it.
+    #[must_use]
+    pub fn read_cost(&self) -> ReadCost {
+        ReadCost {
+            bytes_covered: self.stream_scans.covered(),
+            bytes_decoded: self.decoded_bytes.get(),
+            chain_steps: self.chain_steps.get(),
+            link_values: self.link_values.get(),
+        }
     }
 
     /// Decodes a stream's bytes with its filters, charging what they produce to the document's total.
@@ -251,6 +362,7 @@ impl PdfParser {
         active.remove(&object_number);
 
         if let Ok(object) = &result {
+            self.check_read_cost()?;
             let count = self.objects_parsed_count.get().saturating_add(1);
             self.objects_parsed_count.set(count);
             if count > self.limits.max_object_count {
@@ -296,14 +408,16 @@ impl PdfParser {
                 let mut vc = 0;
                 // FPDI turns a type error here, the data ending inside the object included, into
                 // "not found at location" (`CrossReference::getIndirectObject`).
-                let val = tok
-                    .read_value(&self.limits, 0, &mut vc, &mut |dict| {
-                        if for_length {
-                            Ok(None)
-                        } else {
-                            self.resolve_stream_length(dict, active_objects)
-                        }
-                    })
+                let read = tok.read_value(&self.limits, 0, &mut vc, &mut |dict| {
+                    if for_length {
+                        Ok(None)
+                    } else {
+                        self.resolve_stream_length(dict, active_objects)
+                    }
+                });
+                // An object counts with every byte its reading covered, also when it failed.
+                self.stream_scans.cover(tok.pos().saturating_sub(abs_offset));
+                let val = read
                     .map_err(|e| match e {
                         PdfError::Type(_) | PdfError::Parser(_) => not_found(&offset.to_string()),
                         other => other,
@@ -387,8 +501,8 @@ impl PdfParser {
                 ))
             })?;
 
-        // The memoized searches belong to the document; this buffer is another one.
-        let scans = StreamScanMemo::default();
+        // The searches belong to this buffer; the count of bytes covered is the document's.
+        let scans = StreamScanMemo::sharing(&self.stream_scans);
         let mut tok = SliceTokenizer::new(&decoded.data, start, &scans);
         let mut vc = 0;
         let val = tok
@@ -398,6 +512,8 @@ impl PdfParser {
                     "unexpected EOF reading object {expected_obj_num} from ObjStm {obj_stm_num}"
                 ))
             })?;
+        scans.cover(tok.pos().saturating_sub(start));
+        self.check_read_cost()?;
 
         Ok(Rc::new(PdfIndirectObject::new(expected_obj_num, 0, val)))
     }
@@ -467,8 +583,8 @@ impl PdfParser {
             ));
         }
 
-        // The memoized searches belong to the document; this buffer is another one.
-        let scans = StreamScanMemo::default();
+        // The searches belong to this buffer; the count of bytes covered is the document's.
+        let scans = StreamScanMemo::sharing(&self.stream_scans);
         // The header ends at /First; the objects follow it.
         let mut header_tok = SliceTokenizer::new(&decoded_bytes[..first], 0, &scans);
         let mut index: Vec<(u32, usize)> = Vec::new();
@@ -488,6 +604,7 @@ impl PdfParser {
                 .map_err(|_| PdfError::CrossReference("invalid offset in ObjStm header".to_owned()))?;
             index.push((obj_num, rel_off));
         }
+        self.stream_scans.cover(first);
 
         let decoded = Rc::new(DecodedObjectStream {
             first,
@@ -521,6 +638,8 @@ impl PdfParser {
             if let Some(object) = &owner {
                 match unwrap_embedded(&object.value, visited)? {
                     PdfValue::IndirectRef(r) => {
+                        // A reference followed onto another: a step of a chain.
+                        self.charge_chain_step()?;
                         note_visited(visited, r.object_number)?;
                         owner = Some(self.object_rc(r.object_number)?);
                     }
@@ -570,6 +689,7 @@ impl PdfParser {
         budget: &mut usize,
     ) -> Result<PdfValue> {
         *budget = budget.saturating_add(1);
+        self.charge_link_value()?;
         if *budget > self.limits.max_nested_objects_count {
             return Err(PdfError::LimitExceeded(format!(
                 "flatten visits more values than the maximum ({})",

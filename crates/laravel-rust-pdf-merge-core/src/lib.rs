@@ -47,11 +47,11 @@ pub use filters::{
 pub use fpdi::{
     Fpdi, ImportOptions, Orientation, PageSize, TemplateId, TemplateSize, Unit, UseTemplateOptions,
 };
-pub use limits::ParserLimits;
+pub use limits::{FREE_CHAIN_NODES, MAX_CHAIN_STEPS, MAX_LINK_VALUES, ParserLimits};
 pub use merger::{
     DEFAULT_FILENAME, DispositionKind, PageSelection, PdfMerger, content_disposition, validate_filename,
 };
-pub use parser::PdfParser;
+pub use parser::{PdfParser, ReadCost};
 pub use reader::{ExternalLink, GraphicsState, Matrix2D, Page, PageBoundary, PdfReader, Rectangle};
 pub use types::{
     PdfArray, PdfDictionary, PdfIndirectObject, PdfIndirectRef, PdfStream, PdfValue, escape_pdf_name,

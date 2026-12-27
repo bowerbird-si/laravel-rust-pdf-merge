@@ -35,6 +35,18 @@ pub struct ParserLimits {
     pub trailer_search_length: usize,
 }
 
+/// Steps a document may take beyond the first in a chain of references, and beyond the
+/// [`FREE_CHAIN_NODES`]th node of a walk up `/Parent` or down `/Pages`. An honest document takes
+/// none: its chains have one link, and its page tree is walked once.
+pub const MAX_CHAIN_STEPS: u64 = 1_000_000;
+
+/// Nodes a walk up `/Parent` or down `/Pages` takes before its steps count.
+pub const FREE_CHAIN_NODES: u64 = 64;
+
+/// Values the links of a document may hold: the values of their flattened dictionaries and the
+/// numbers of their quad points.
+pub const MAX_LINK_VALUES: u64 = 1_000_000;
+
 impl Default for ParserLimits {
     fn default() -> Self {
         Self {
