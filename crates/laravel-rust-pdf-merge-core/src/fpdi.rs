@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::io::Write;
 use std::path::Path;
+use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use flate2::Compression;
@@ -272,7 +273,8 @@ struct ImportedPageData {
     width: f64,
     height: f64,
     stream: PdfStream,
-    external_links: Vec<ExternalLink>,
+    /// Each link is shared with the pages it is written on: a URI is copied once.
+    external_links: Vec<Rc<ExternalLink>>,
     object_number: Option<u32>,
 }
 
@@ -296,8 +298,8 @@ struct PageLinkData {
     y_pt: f64,
     w_pt: f64,
     h_pt: f64,
-    uri: Vec<u8>,
-    extra_entries: PdfDictionary,
+    /// The link of the template, shared with every page that holds it.
+    source: Rc<ExternalLink>,
     quad_points: Vec<f64>,
     object_number: u32,
 }
@@ -653,8 +655,11 @@ impl Fpdi {
             )));
         }
 
-        let external_links = if options.import_external_links {
+        let external_links: Vec<Rc<ExternalLink>> = if options.import_external_links {
             page.external_links(options.page_box)?
+                .into_iter()
+                .map(Rc::new)
+                .collect()
         } else {
             Vec::new()
         };
@@ -996,8 +1001,7 @@ impl Fpdi {
                             y_pt: h_pt - ly * k,
                             w_pt: lw * k,
                             h_pt: lh * k,
-                            uri: ext.uri,
-                            extra_entries: ext.extra_entries,
+                            source: Rc::clone(&ext),
                             quad_points,
                             object_number: 0,
                         });
@@ -1125,9 +1129,9 @@ impl Fpdi {
                 writer.put_raw(&format!("<</Type /Annot /Subtype /Link /Rect [{rect}]"));
                 // FPDI writes the URI as the document holds it (`FpdfTrait::_putlinks`).
                 writer.put_raw("/A <</S /URI /URI (");
-                writer.append(&fpdf_escape_bytes(&link.uri));
+                writer.append(&fpdf_escape_bytes(&link.source.uri));
                 writer.put_line(")>>");
-                for (k, v) in link.extra_entries.iter() {
+                for (k, v) in link.source.extra_entries.iter() {
                     writer.put_raw(&format!("/{k} "));
                     writer.write_direct_value(v)?;
                 }
