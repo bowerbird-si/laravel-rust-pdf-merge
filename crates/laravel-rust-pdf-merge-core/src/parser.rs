@@ -415,8 +415,10 @@ impl PdfParser {
                         self.resolve_stream_length(dict, active_objects)
                     }
                 });
-                // An object counts with every byte its reading covered, also when it failed.
+                // An object counts with every byte its reading covered, also when it failed. A
+                // failed read is not kept, so a document can name the object again and again.
                 self.stream_scans.cover(tok.pos().saturating_sub(abs_offset));
+                self.check_read_cost()?;
                 let val = read
                     .map_err(|e| match e {
                         PdfError::Type(_) | PdfError::Parser(_) => not_found(&offset.to_string()),
@@ -505,15 +507,15 @@ impl PdfParser {
         let scans = StreamScanMemo::sharing(&self.stream_scans);
         let mut tok = SliceTokenizer::new(&decoded.data, start, &scans);
         let mut vc = 0;
-        let val = tok
-            .read_value(&self.limits, 0, &mut vc, &mut |_| Ok(None))?
-            .ok_or_else(|| {
-                PdfError::CrossReference(format!(
-                    "unexpected EOF reading object {expected_obj_num} from ObjStm {obj_stm_num}"
-                ))
-            })?;
+        let read = tok.read_value(&self.limits, 0, &mut vc, &mut |_| Ok(None));
+        // An object counts with every byte its reading covered, also when it failed.
         scans.cover(tok.pos().saturating_sub(start));
         self.check_read_cost()?;
+        let val = read?.ok_or_else(|| {
+            PdfError::CrossReference(format!(
+                "unexpected EOF reading object {expected_obj_num} from ObjStm {obj_stm_num}"
+            ))
+        })?;
 
         Ok(Rc::new(PdfIndirectObject::new(expected_obj_num, 0, val)))
     }

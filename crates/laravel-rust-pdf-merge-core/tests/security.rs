@@ -896,6 +896,42 @@ fn objects_that_read_the_whole_document_again_and_again_are_refused() {
     assert!(matches!(content(40), Err(PdfError::LimitExceeded(_))));
 }
 
+/// A document of one page whose annotations name object `10` `names` times. The object is an
+/// array that never closes, so that reading it fails at the end of the document.
+fn document_with_unreadable_object(names: usize, tail: usize) -> Vec<u8> {
+    let mut pdf = Document::new();
+    pdf.object(1, "<< /Type /Catalog /Pages 2 0 R >>");
+    pdf.object(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    pdf.object(
+        3,
+        &format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots [{}] >>",
+            vec!["10 0 R"; names].join(" ")
+        ),
+    );
+    pdf.offsets.push((10, pdf.data.len()));
+    pdf.raw(b"10 0 obj [");
+    pdf.raw(&vec![b'x'; tail]);
+    pdf.finish("<< /Size 11 /Root 1 0 R >>")
+}
+
+#[test]
+fn an_object_that_cannot_be_read_is_counted_each_time_it_is_named() {
+    // A link that cannot be read is left out, and a read that failed is not kept: every name
+    // reads the object again, up to the end of the document. A document may cover four times
+    // its size and 1 MiB more.
+    let links = |names: usize| {
+        let reader = PdfReader::from_bytes(document_with_unreadable_object(names, 60_000)).expect("document");
+        reader
+            .page(1)
+            .expect("page 1")
+            .external_links(PageBoundary::CropBox)
+            .map(|links| links.len())
+    };
+    assert!(matches!(links(5), Ok(0)), "{:?}", links(5));
+    assert!(matches!(links(40), Err(PdfError::LimitExceeded(_))));
+}
+
 #[test]
 fn a_decoder_that_fails_is_counted_with_what_it_made() {
     // 500 `z` make 2000 zero bytes, then `*` is no ASCII85 character. The page's content names

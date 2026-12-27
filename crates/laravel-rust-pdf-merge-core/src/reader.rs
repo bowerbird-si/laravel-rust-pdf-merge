@@ -609,7 +609,7 @@ impl<'a> Page<'a> {
     /// One link annotation, or `None` when it is no URI link or cannot be read.
     fn external_link(&self, entry: &PdfValue, box_kind: PageBoundary) -> Option<ExternalLink> {
         let parser = self.parser;
-        let annotation = parser.resolve_node(entry).ok()?;
+        let annotation = keep_limit(parser, parser.resolve_node(entry))?;
         let PdfValue::Dictionary(annot) = annotation.value() else {
             return None;
         };

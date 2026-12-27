@@ -32,7 +32,7 @@ Three more bounds are the same for every document. They are not fields of `Parse
 | `MAX_LINK_VALUES` | 1,000,000 values | Links that each hold a flattened copy of a large annotation dictionary |
 | Bytes read more than once | 4 × (input + bytes decoded) + 1 MiB | Objects that start inside each other, so that each one reads on to the end of the document, and searches that each cover the document again. An honest document reads each of its bytes about once |
 
-Decoding is charged with what it made also when it fails, and a stream without a filter is charged each time the content of a page names it. The addresses and strings of links count toward `max_output_bytes` while the links are read. [`PdfParser::read_cost`](https://docs.rs/laravel-rust-pdf-merge-core) returns the bytes covered, the bytes decoded, the chain steps and the link values of a document so far.
+An object that cannot be read is counted each time the document names it. Decoding is charged with what it made also when it fails, and a stream without a filter is charged each time the content of a page names it. The addresses and strings of links count toward `max_output_bytes` while the links are read. [`PdfParser::read_cost`](https://docs.rs/laravel-rust-pdf-merge-core) returns the bytes covered, the bytes decoded, the chain steps and the link values of a document so far.
 
 FPDI has four of the limits above: `max_decompressed_stream_bytes`, `max_nested_object_level`, `max_nested_objects_count` and `trailer_search_length` have the values of `setasign/fpdi` 2.6.12. The others are this port's own, and they are why a document can be refused here that PHP merges. `max_xref_entries` counts the entries that exist, as FPDI reads them: a `/Size` far larger than the table costs nothing.
 
