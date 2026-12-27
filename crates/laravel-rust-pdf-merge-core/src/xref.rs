@@ -434,8 +434,16 @@ fn read_fixed_xref_table(
     let mut trailer_pos = start_pos;
     let mut last_line_start: Option<usize> = None;
     let mut validity_checked = false;
+    // What ends the reading with an error: it is answered once the lines read are counted.
+    let mut failure: Option<XrefFailure> = None;
+    // How far the reader came, also when it goes back for the trailer it found.
+    let mut read_to = start_pos;
 
-    while let Some(line) = tok.read_line_max(20) {
+    while failure.is_none() {
+        let Some(line) = tok.read_line_max(20) else {
+            break;
+        };
+        read_to = tok.pos();
         if find_subslice(line, b"trailer").is_some() {
             trailer_pos = last_line_start.unwrap_or(tok.pos());
             tok.set_pos(trailer_pos);
@@ -446,9 +454,10 @@ fn read_fixed_xref_table(
             continue;
         };
         if start_object < 0 || entry_count < 0 {
-            return Err(XrefFailure::InvalidData(PdfError::CrossReference(
+            failure = Some(XrefFailure::InvalidData(PdfError::CrossReference(
                 "invalid object number or entry count in xref subsection".to_owned(),
             )));
+            break;
         }
         let entries_pos = tok.pos();
         if !validity_checked && entry_count > 0 {
@@ -458,14 +467,16 @@ fn read_fixed_xref_table(
                 Some(next_line)
                     if php_trim(next_line).len() == 21 && php_trim(&next_line[..20]).len() == 18 => {}
                 Some(_) => {
-                    return Err(XrefFailure::Other(PdfError::CrossReference(
+                    failure = Some(XrefFailure::Other(PdfError::CrossReference(
                         "cross-reference entries are not 20 bytes long".to_owned(),
                     )));
+                    break;
                 }
                 None => {
-                    return Err(XrefFailure::Other(PdfError::CrossReference(
+                    failure = Some(XrefFailure::Other(PdfError::CrossReference(
                         "cross-reference entries are larger than 20 bytes".to_owned(),
                     )));
+                    break;
                 }
             }
             validity_checked = true;
@@ -480,10 +491,16 @@ fn read_fixed_xref_table(
         last_line_start = Some(last);
         tok.set_pos(last);
     }
+    // The lines the reader went over: also when it scanned on to the end of the document because
+    // no line of 20 bytes held the word "trailer", when it goes back for the trailer it found
+    // far away, and when it failed after them.
+    scans.cover(read_to.saturating_sub(start_pos));
+    if let Some(failure) = failure {
+        return Err(failure);
+    }
     if let Some(last) = last_line_start {
         tok.set_pos(last);
     }
-    scans.cover(tok.pos().saturating_sub(start_pos));
 
     if subsections.is_empty() {
         return Err(XrefFailure::Other(PdfError::CrossReference(

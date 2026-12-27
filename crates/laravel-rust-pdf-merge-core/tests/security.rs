@@ -966,6 +966,55 @@ fn a_table_with_many_empty_subsections_is_read() {
     assert_eq!(page.content_stream().expect("content"), b"q Q\n");
 }
 
+/// A document of one page whose cross-reference is a table, then a chain of `sections` sections
+/// of 60 bytes whose last `/Prev` names the table again, then the word `trailer` on its own.
+/// `startxref` names the first section. In every section the word `trailer` straddles two lines
+/// of 20 bytes.
+fn document_with_long_tables(sections: usize) -> Vec<u8> {
+    let mut pdf = Document::new();
+    pdf.object(1, "<< /Type /Catalog /Pages 2 0 R >>");
+    pdf.object(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    pdf.object(
+        3,
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R >>",
+    );
+    pdf.stream(4, "<< /Length 4 >>", b"q Q");
+    // The table of the objects comes first; `startxref` is written again at the end.
+    let main = pdf.data.len();
+    let written = format!("startxref\n{main}\n%%EOF\n");
+    let mut out = pdf.finish("<< /Size 5 /Root 1 0 R >>");
+    let end = out.len() - written.len();
+    out.truncate(end);
+    let first = out.len();
+    let mut chain = Vec::new();
+    for section in 0..sections {
+        // Every section names the next one; the last names the table, which names none.
+        let next = if section + 1 < sections {
+            first + (section + 1) * 60
+        } else {
+            main
+        };
+        let mut text = format!("xref 0 0\n               trailer<</Root 1 0 R/Prev {next}>>").into_bytes();
+        text.resize(59, b' ');
+        text.push(b'\n');
+        chain.extend(text);
+    }
+    out.extend(chain);
+    out.extend_from_slice(format!("trailer\nstartxref\n{first}\n%%EOF\n").as_bytes());
+    out
+}
+
+#[test]
+fn tables_that_scan_on_past_their_trailer_are_refused() {
+    // The reader finds the word in no line of 20 bytes and scans on to the end of the document,
+    // once per section of the chain. A document may cover four times its size and 1 MiB more.
+    let read = |sections: usize| {
+        PdfReader::from_bytes(document_with_long_tables(sections)).and_then(|reader| reader.page_count())
+    };
+    assert_eq!(read(2).expect("a short chain is read"), 1);
+    assert!(matches!(read(400), Err(PdfError::LimitExceeded(_))));
+}
+
 #[test]
 fn a_chain_of_references_followed_again_and_again_is_refused() {
     // 1000 objects, each a reference to the next, and a page whose content names the first of
