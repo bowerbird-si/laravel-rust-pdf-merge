@@ -6,9 +6,10 @@ use std::time::{Duration, Instant};
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
 use laravel_rust_pdf_merge_core::{
-    DispositionKind, Fpdi, ImportOptions, Orientation, PageSelection, PageSize, ParserLimits, PdfArray,
-    PdfDictionary, PdfError, PdfMerger, PdfParser, PdfReader, PdfValue, Unit, UseTemplateOptions,
-    content_disposition, decode_ascii85, decode_flate, decode_lzw, decode_predictor, validate_filename,
+    DispositionKind, Fpdi, ImportOptions, MAX_CHAIN_STEPS, Orientation, PageBoundary, PageSelection,
+    PageSize, ParserLimits, PdfArray, PdfDictionary, PdfError, PdfMerger, PdfParser, PdfReader, PdfValue,
+    Unit, UseTemplateOptions, content_disposition, decode_ascii85, decode_flate, decode_lzw,
+    decode_predictor, validate_filename,
 };
 use tempfile::tempdir;
 
@@ -748,4 +749,360 @@ fn page_selection_parse_and_save_and_header_sanitization() {
     merger.save(Some(&out_path)).expect("save");
     let saved = std::fs::read(&out_path).expect("read saved");
     assert!(saved.starts_with(b"%PDF-"));
+}
+
+/// A document of one page whose page object and resources object each stand under `heads` heads
+/// `N 0 obj` with numbers of their own; the first is the one `Document::object` writes.
+fn document_with_heads(heads: usize) -> Vec<u8> {
+    let head_runs = |first: usize| -> String {
+        (first..first + heads - 1)
+            .map(|number| format!("{number} 0 obj "))
+            .collect()
+    };
+    let mut pdf = Document::new();
+    pdf.object(1, "<< /Type /Catalog /Pages 2 0 R >>");
+    pdf.object(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    pdf.object(
+        3,
+        &format!(
+            "{}<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Resources 5 0 R >>",
+            head_runs(30)
+        ),
+    );
+    pdf.stream(4, "<< /Length 4 >>", b"q Q");
+    pdf.object(5, &format!("{}<< /ProcSet [/PDF] >>", head_runs(50)));
+    pdf.finish("<< /Size 6 /Root 1 0 R >>")
+}
+
+#[test]
+fn heads_around_a_value_are_read_up_to_the_nesting_limit() {
+    // FPDI reads any number of `N G obj` heads around one value. The port reads as many as it
+    // lets arrays and dictionaries nest.
+    let level = ParserLimits::default().max_nested_object_level;
+    let read = |heads: usize| -> laravel_rust_pdf_merge_core::Result<()> {
+        let reader = PdfReader::from_bytes(document_with_heads(heads))?;
+        reader.page(1)?.attribute("MediaBox", false)?;
+        Ok(())
+    };
+    read(level).unwrap_or_else(|error| panic!("{level} heads: {error}"));
+    assert!(
+        matches!(read(level + 1), Err(PdfError::LimitExceeded(_))),
+        "{} heads",
+        level + 1
+    );
+
+    // A document inside the limit is imported and written with all its heads.
+    let source = document_with_heads(level);
+    let mut fpdi = Fpdi::new(Orientation::Portrait, Unit::Pt, PageSize::A4);
+    fpdi.set_source_bytes(source).expect("source");
+    let tpl = fpdi.import_page(1).expect("import");
+    fpdi.add_page(None, None, 0).expect("page");
+    fpdi.use_template(&tpl, UseTemplateOptions::new())
+        .expect("template");
+    let output = fpdi.output().expect("output");
+    let output = String::from_utf8_lossy(&output)
+        .split_whitespace()
+        .collect::<String>();
+    assert!(output.contains("/ProcSet[/PDF]"), "{output}");
+}
+
+#[test]
+fn a_value_at_the_deepest_level_is_read_and_written() {
+    // The arrays of an entry of the page's resources lie two levels below the page's dictionary:
+    // the limit of 20 lets 18 of them stand around a value, whose own level is 20.
+    let level = ParserLimits::default().max_nested_object_level;
+    let nesting = level - 2;
+    // A document whose page's resources hold `arrays` arrays around a value.
+    let document = |arrays: usize| {
+        let mut pdf = Document::new();
+        pdf.object(1, "<< /Type /Catalog /Pages 2 0 R >>");
+        pdf.object(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+        pdf.object(
+            3,
+            &format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Resources << /ProcSet {}1{} >> >>",
+                "[".repeat(arrays),
+                "]".repeat(arrays)
+            ),
+        );
+        pdf.stream(4, "<< /Length 4 >>", b"q Q");
+        pdf.finish("<< /Size 5 /Root 1 0 R >>")
+    };
+    let source = document(nesting);
+
+    let mut fpdi = Fpdi::new(Orientation::Portrait, Unit::Pt, PageSize::A4);
+    fpdi.set_source_bytes(source.clone()).expect("source");
+    let tpl = fpdi.import_page(1).expect("import");
+    fpdi.add_page(None, None, 0).expect("page");
+    fpdi.use_template(&tpl, UseTemplateOptions::new())
+        .expect("template");
+    let output = String::from_utf8_lossy(&fpdi.output().expect("output")).into_owned();
+    let proc_set = output
+        .split("/ProcSet")
+        .nth(1)
+        .expect("the resources are written");
+    let (before, after) = proc_set.split_once('1').expect("the value");
+    let opens = before.chars().filter(|c| *c == '[').count();
+    let closes = after
+        .chars()
+        .take_while(|c| *c == ']' || c.is_whitespace())
+        .filter(|c| *c == ']')
+        .count();
+    assert_eq!((opens, closes), (nesting, nesting), "{proc_set}");
+
+    // One array more is refused: the page is not imported.
+    let import = |source: Vec<u8>| -> laravel_rust_pdf_merge_core::Result<()> {
+        let mut fpdi = Fpdi::new(Orientation::Portrait, Unit::Pt, PageSize::A4);
+        fpdi.set_source_bytes(source)?;
+        fpdi.import_page(1).map(|_| ())
+    };
+    import(source).expect("the arrays at the limit are imported");
+    let refused = import(document(nesting + 1));
+    assert!(matches!(refused, Err(PdfError::LimitExceeded(_))), "{refused:?}");
+}
+
+/// A document of one page whose content names objects `10` to `10 + count`, each of them a
+/// literal string that never closes, so that it reads on to the end of the document.
+fn document_with_open_strings(count: usize, tail: usize) -> Vec<u8> {
+    let mut pdf = Document::new();
+    pdf.object(1, "<< /Type /Catalog /Pages 2 0 R >>");
+    pdf.object(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    let mut names = String::new();
+    for object in 10..10 + count {
+        names.push_str(&format!("{object} 0 R "));
+    }
+    pdf.object(
+        3,
+        &format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents [{names}] >>"),
+    );
+    for i in 0..count {
+        pdf.offsets.push((10 + i, pdf.data.len()));
+        pdf.raw(format!("{} 0 obj (", 10 + i).as_bytes());
+    }
+    pdf.raw(&vec![b'x'; tail]);
+    pdf.finish(&format!("<< /Size {} /Root 1 0 R >>", 10 + count))
+}
+
+#[test]
+fn objects_that_read_the_whole_document_again_and_again_are_refused() {
+    // Each string covers about the whole document. A document may cover four times its size
+    // and what it decoded, and 1 MiB more.
+    let content = |count: usize| {
+        let reader = PdfReader::from_bytes(document_with_open_strings(count, 60_000)).expect("document");
+        let page = reader.page(1).expect("page 1");
+        page.content_stream().map(|stream| stream.len())
+    };
+    assert!(matches!(content(5), Ok(0)), "{:?}", content(5));
+    assert!(matches!(content(40), Err(PdfError::LimitExceeded(_))));
+}
+
+#[test]
+fn a_decoder_that_fails_is_counted_with_what_it_made() {
+    // 500 `z` make 2000 zero bytes, then `*` is no ASCII85 character. The page's content names
+    // the stream twice, against a limit of 3000 bytes for all decoding.
+    let mut data = vec![b'z'; 500];
+    data.push(b'*');
+    let mut pdf = Document::new();
+    pdf.object(1, "<< /Type /Catalog /Pages 2 0 R >>");
+    pdf.object(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    pdf.object(
+        3,
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents [4 0 R 4 0 R] >>",
+    );
+    pdf.stream(4, "<< /Length 501 /Filter /ASCII85Decode >>", &data);
+    let source = pdf.finish("<< /Size 5 /Root 1 0 R >>");
+
+    let limits = ParserLimits::new().with_max_total_decompressed_bytes(3000);
+    let parser = PdfParser::from_bytes_with_limits(source, limits).expect("document");
+    let reader = PdfReader::new(parser);
+    let page = reader.page(1).expect("page 1");
+    assert!(matches!(page.content_stream(), Err(PdfError::LimitExceeded(_))));
+}
+
+#[test]
+fn a_stream_without_a_filter_is_counted_each_time_the_content_names_it() {
+    // 1000 bytes read six times, against a limit of 5000 bytes for all decoding.
+    let mut pdf = Document::new();
+    pdf.object(1, "<< /Type /Catalog /Pages 2 0 R >>");
+    pdf.object(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    pdf.object(
+        3,
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents [4 0 R 4 0 R 4 0 R 4 0 R 4 0 R 4 0 R] >>",
+    );
+    pdf.stream(4, "<< /Length 1000 >>", &[b' '; 1000]);
+    let source = pdf.finish("<< /Size 5 /Root 1 0 R >>");
+
+    let limits = ParserLimits::new().with_max_total_decompressed_bytes(5000);
+    let parser = PdfParser::from_bytes_with_limits(source, limits).expect("document");
+    let reader = PdfReader::new(parser);
+    let page = reader.page(1).expect("page 1");
+    assert!(matches!(page.content_stream(), Err(PdfError::LimitExceeded(_))));
+}
+
+#[test]
+fn a_table_with_many_empty_subsections_is_read() {
+    // The reader moves on from each subsection header to the next; it does not compare each
+    // one with every header before it.
+    let mut pdf = Document::new();
+    pdf.object(1, "<< /Type /Catalog /Pages 2 0 R >>");
+    pdf.object(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    pdf.object(
+        3,
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R >>",
+    );
+    pdf.stream(4, "<< /Length 4 >>", b"q Q");
+    let source = pdf.finish("<< /Size 5 /Root 1 0 R >>");
+    let table = source
+        .windows(5)
+        .position(|window| window == b"xref\n")
+        .expect("table");
+    let mut with_empty = source[..table + 5].to_vec();
+    with_empty.extend(std::iter::repeat_n("0 0\n".as_bytes(), 20_000).flatten());
+    with_empty.extend_from_slice(&source[table + 5..]);
+
+    let reader = PdfReader::from_bytes(with_empty).expect("document");
+    assert_eq!(reader.page_count().expect("page count"), 1);
+    let page = reader.page(1).expect("page 1");
+    assert_eq!(page.content_stream().expect("content"), b"q Q\n");
+}
+
+#[test]
+fn a_chain_of_references_followed_again_and_again_is_refused() {
+    // 1000 objects, each a reference to the next, and a page whose content names the first of
+    // them 1001 times: 1000 steps for each name, and a limit of 1,000,000 steps for a document.
+    const CHAIN: usize = 1000;
+    const NAMES: usize = 1001;
+    let mut pdf = Document::new();
+    pdf.object(1, "<< /Type /Catalog /Pages 2 0 R >>");
+    pdf.object(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    let names = vec!["10 0 R"; NAMES].join(" ");
+    pdf.object(
+        3,
+        &format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents [{names}] >>"),
+    );
+    for i in 0..CHAIN {
+        pdf.object(10 + i, &format!("{} 0 R", 11 + i));
+    }
+    pdf.object(10 + CHAIN, "null");
+    let source = pdf.finish(&format!("<< /Size {} /Root 1 0 R >>", 11 + CHAIN));
+
+    let reader = PdfReader::from_bytes(source).expect("document");
+    let page = reader.page(1).expect("page 1");
+    assert_eq!(reader.parser().read_cost().chain_steps, 0);
+    assert!(matches!(page.content_stream(), Err(PdfError::LimitExceeded(_))));
+    assert!(reader.parser().read_cost().chain_steps > MAX_CHAIN_STEPS);
+}
+
+#[test]
+fn a_long_parent_chain_walked_for_every_page_is_refused() {
+    // 2000 pages whose parents form one chain. A page without a media box of its own walks the
+    // chain up to the root, and beyond the 64th node every node is a step.
+    const PAGES: usize = 2000;
+    let mut pdf = Document::new();
+    pdf.object(1, "<< /Type /Catalog /Pages 2 0 R >>");
+    pdf.object(
+        2,
+        &format!(
+            "<< /Type /Pages /Count {PAGES} /MediaBox [0 0 200 200] /Kids [{}] >>",
+            (10..10 + PAGES).map(|n| format!("{n} 0 R ")).collect::<String>()
+        ),
+    );
+    for i in 0..PAGES {
+        pdf.object(
+            10 + i,
+            &format!("<< /Type /Page /Parent {} 0 R >>", 10 + PAGES + i),
+        );
+        let parent = if i + 1 < PAGES { 10 + PAGES + i + 1 } else { 2 };
+        pdf.object(10 + PAGES + i, &format!("<< /Parent {parent} 0 R >>"));
+    }
+    let source = pdf.finish(&format!("<< /Size {} /Root 1 0 R >>", 10 + 2 * PAGES));
+
+    let reader = PdfReader::from_bytes(source).expect("document");
+    let mut steps_at_refusal = 0;
+    for number in 1..=PAGES {
+        let page = reader.page(number).expect("page");
+        match page.attribute("MediaBox", true) {
+            Ok(Some(_)) => {}
+            Err(PdfError::LimitExceeded(_)) => {
+                steps_at_refusal = reader.parser().read_cost().chain_steps;
+                break;
+            }
+            other => panic!("page {number}: {other:?}"),
+        }
+    }
+    assert!(steps_at_refusal > MAX_CHAIN_STEPS);
+}
+
+/// A document of one page with `links` links that all name the annotation object `5`, whose
+/// dictionary is `annotation`.
+fn document_with_links(links: usize, annotation: &str) -> Vec<u8> {
+    let mut pdf = Document::new();
+    pdf.object(1, "<< /Type /Catalog /Pages 2 0 R >>");
+    pdf.object(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    let annots = vec!["5 0 R"; links].join(" ");
+    pdf.object(
+        3,
+        &format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Annots [{annots}] >>"
+        ),
+    );
+    pdf.stream(4, "<< /Length 4 >>", b"q Q");
+    pdf.object(
+        5,
+        &format!("<< /Type /Annot /Subtype /Link /Rect [10 10 190 40] /A << /S /URI /URI (https://example.org) >> {annotation} >>"),
+    );
+    pdf.finish("<< /Size 6 /Root 1 0 R >>")
+}
+
+#[test]
+fn links_with_many_values_are_refused() {
+    // One link holds 40,000 border numbers, 26 links more than the 1,000,000 values a document may hold.
+    let border = format!("/Border [{}]", "1 0 ".repeat(20_000));
+    let reader = PdfReader::from_bytes(document_with_links(26, &border)).expect("document");
+    let page = reader.page(1).expect("page 1");
+    assert!(matches!(
+        page.external_links(PageBoundary::CropBox),
+        Err(PdfError::LimitExceeded(_))
+    ));
+}
+
+#[test]
+fn links_count_their_addresses_while_they_are_read() {
+    // 30 links that each hold an address of 1000 bytes, against 10,000 bytes held for the output.
+    let uri = format!("/A << /S /URI /URI (https://example.org/{}) >>", "x".repeat(1000));
+    let source = document_with_links(30, &uri);
+    let limits = ParserLimits::new().with_max_output_bytes(10_000);
+    let parser = PdfParser::from_bytes_with_limits(source, limits).expect("document");
+    let reader = PdfReader::new(parser);
+    let page = reader.page(1).expect("page 1");
+    assert!(matches!(
+        page.external_links(PageBoundary::CropBox),
+        Err(PdfError::LimitExceeded(_))
+    ));
+}
+
+#[test]
+fn a_string_in_the_output_counts_toward_its_size_limit() {
+    // The page's resources hold a string of 30,000 bytes, against an output of at most 20,000.
+    let mut pdf = Document::new();
+    pdf.object(1, "<< /Type /Catalog /Pages 2 0 R >>");
+    pdf.object(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    pdf.object(
+        3,
+        &format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Resources << /Note ({}) >> >>",
+            "x".repeat(30_000)
+        ),
+    );
+    pdf.stream(4, "<< /Length 4 >>", b"q Q");
+    let source = pdf.finish("<< /Size 5 /Root 1 0 R >>");
+
+    let limits = ParserLimits::new().with_max_output_bytes(20_000);
+    let mut fpdi = Fpdi::new(Orientation::Portrait, Unit::Pt, PageSize::A4).with_limits(limits);
+    fpdi.set_source_bytes(source).expect("source");
+    let tpl = fpdi.import_page(1).expect("import");
+    fpdi.add_page(None, None, 0).expect("page");
+    fpdi.use_template(&tpl, UseTemplateOptions::new())
+        .expect("template");
+    assert!(matches!(fpdi.output(), Err(PdfError::LimitExceeded(_))));
 }
