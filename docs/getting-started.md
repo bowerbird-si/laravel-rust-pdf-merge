@@ -9,16 +9,16 @@ Install `laravel-rust-pdf-merge`, merge two PDFs in memory with `PdfMerger`, ove
 
 ## Installation
 
-Add the adapter crate (for Laravel for Rust applications) or the framework-free core crate:
+Add the adapter crate to a Laravel for Rust application:
 
 ```shellscript
-cargo add --git https://github.com/bowerbird-si/laravel-rust-pdf-merge laravel-rust-pdf-merge
+cargo add laravel-rust-pdf-merge@0.1
 ```
 
-To use the PDF parser, template importer, and merger without the Laravel framework dependency:
+Or add the framework-free core crate directly, to use the PDF parser, template importer and merger without the Laravel framework:
 
 ```shellscript
-cargo add --git https://github.com/bowerbird-si/laravel-rust-pdf-merge laravel-rust-pdf-merge-core
+cargo add laravel-rust-pdf-merge-core@0.1
 ```
 
 ## Minimal example

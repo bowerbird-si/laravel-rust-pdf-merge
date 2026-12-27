@@ -1,6 +1,6 @@
 tagline = "Rust port of setasign/fpdi and webklex/laravel-pdfmerger: parse PDFs, import pages as templates, and merge documents."
 lead = "Parses existing PDFs (traditional xref tables, incremental /Prev updates, PDF 1.5+ cross-reference streams, and object streams), imports pages as scaled or rotated Form XObject templates, overlays stationery or stamps, and merges page ranges with duplex padding and bounded security limits. Verified against 69 PHP-generated fixtures."
-install = "cargo add --git https://github.com/bowerbird-si/laravel-rust-pdf-merge laravel-rust-pdf-merge"
+install = "cargo add laravel-rust-pdf-merge@0.1"
 
 [[feature]]
 title = "PDF parser with xref tables and streams"
