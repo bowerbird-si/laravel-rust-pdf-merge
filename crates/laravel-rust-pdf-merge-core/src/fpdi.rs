@@ -1587,9 +1587,9 @@ impl PdfOutputWriter {
                 self.put_raw(" ");
             }
             PdfValue::LiteralString(bytes) => {
-                self.buf.push(b'(');
-                self.buf.extend_from_slice(bytes);
-                self.buf.push(b')');
+                self.append(b"(");
+                self.append(bytes);
+                self.append(b")");
             }
             PdfValue::HexString(hex) => {
                 self.put_raw("<");
