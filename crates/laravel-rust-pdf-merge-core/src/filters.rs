@@ -16,12 +16,17 @@ use crate::types::{PdfDictionary, PdfValue, hex_nibble};
 ///
 /// Enforces `max_bytes` while inflating so zlib bombs are rejected without unbounded allocation.
 pub fn decode_flate(data: &[u8], max_bytes: usize) -> Result<Vec<u8>> {
-    decode_flate_counted(data, max_bytes, &mut 0)
+    decode_flate_counted(data, max_bytes, &mut 0, |_| Ok(()))
 }
 
 /// [`decode_flate`], adding to `produced` what each attempt decodes before it ends, also when it
 /// fails: a decoder that fails after making its output costs the same as one that does not.
-fn decode_flate_counted(data: &[u8], max_bytes: usize, produced: &mut u64) -> Result<Vec<u8>> {
+fn decode_flate_counted(
+    data: &[u8],
+    max_bytes: usize,
+    produced: &mut u64,
+    retry: impl Fn(u64) -> Result<()>,
+) -> Result<Vec<u8>> {
     if data.is_empty() {
         return Ok(Vec::new());
     }
@@ -37,6 +42,7 @@ fn decode_flate_counted(data: &[u8], max_bytes: usize, produced: &mut u64) -> Re
     // header of the data, so what follows is read as a deflate stream, and whatever was decoded
     // before an error is kept: a stream without its checksum yields its content this way.
     if data.len() > 2 {
+        retry(*produced)?;
         match read_partial(DeflateDecoder::new(&data[2..]), max_bytes, produced) {
             Ok(out) if !out.is_empty() => return Ok(out),
             Err(PdfError::LimitExceeded(msg)) => return Err(PdfError::LimitExceeded(msg)),
@@ -44,6 +50,7 @@ fn decode_flate_counted(data: &[u8], max_bytes: usize, produced: &mut u64) -> Re
         }
 
         // Fallback 2: the same deflate stream, this time complete (matching FPDI's `gzinflate`).
+        retry(*produced)?;
         match read_bounded(DeflateDecoder::new(&data[2..]), max_bytes, produced) {
             Ok(out) => return Ok(out),
             Err(PdfError::LimitExceeded(msg)) => return Err(PdfError::LimitExceeded(msg)),
@@ -711,8 +718,11 @@ pub(crate) fn decode_stream_filters_counted(
         let mut next: Option<Vec<u8>> = None;
         match *filter {
             "FlateDecode" | "Fl" => {
-                let mut decoded = decode_flate_counted(input, max_stream, decoded_bytes)
-                    .map_err(|error| total_or_error(decoded_bytes, limits, error))?;
+                let mut decoded = decode_flate_counted(input, max_stream, decoded_bytes, |total| {
+                    cost.scans.cover(input.len());
+                    check_bytes_covered(cost.scans.covered(), cost.input_bytes, total)
+                })
+                .map_err(|error| total_or_error(decoded_bytes, limits, error))?;
                 if let Some(p) = parm
                     && let Some(predicted) =
                         apply_decode_parms(&decoded, p, max_stream, limits, decoded_bytes)?

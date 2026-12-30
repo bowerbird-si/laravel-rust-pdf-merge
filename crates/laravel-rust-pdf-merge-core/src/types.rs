@@ -415,8 +415,8 @@ pub struct PdfStream {
     pub data: Vec<u8>,
     /// The document has no `endstream` for this stream, so `data` could not be read.
     unextractable: bool,
-    /// How many times the bytes were decoded so far; a limit counts on from the second time.
-    decodes: std::cell::Cell<u32>,
+    /// Whether this stream or any clone has been decoded.
+    decodes: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl PartialEq for PdfStream {
@@ -433,15 +433,13 @@ impl PdfStream {
             dict,
             data,
             unextractable: false,
-            decodes: std::cell::Cell::new(0),
+            decodes: Default::default(),
         }
     }
 
     /// Notes that the bytes are about to be decoded once more; whether they were decoded before.
     pub(crate) fn note_decode(&self) -> bool {
-        let before = self.decodes.get();
-        self.decodes.set(before.saturating_add(1));
-        before > 0
+        self.decodes.swap(true, std::sync::atomic::Ordering::Relaxed)
     }
 
     /// A stream whose bytes cannot be read because the document has no `endstream` for it.
@@ -450,7 +448,7 @@ impl PdfStream {
             dict,
             data: Vec::new(),
             unextractable: true,
-            decodes: std::cell::Cell::new(0),
+            decodes: Default::default(),
         }
     }
 
@@ -667,4 +665,12 @@ mod tests {
             assert_eq!(unescape_pdf_string(text.as_bytes()), bytes, "{text:?}");
         }
     }
+}
+
+#[test]
+fn stream_clone_tracks_reads() {
+    let stream = PdfStream::new(PdfDictionary::default(), Vec::new());
+    let copy = stream.clone();
+    assert!(!stream.note_decode());
+    assert!(copy.note_decode());
 }

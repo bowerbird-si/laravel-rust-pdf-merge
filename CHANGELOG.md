@@ -6,6 +6,10 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ## [Unreleased]
 
+### Fixed
+
+- Keep stream read counts across clones and count each Flate decoding attempt.
+
 ## [0.1.0] - 2026-12-27
 
 ### Added
