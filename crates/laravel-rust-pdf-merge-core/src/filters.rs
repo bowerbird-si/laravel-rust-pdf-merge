@@ -712,6 +712,9 @@ pub(crate) fn decode_stream_filters_counted(
         let input = current.as_deref().unwrap_or(raw_data);
         // The `Crypt` filter leaves its bytes as they are and reads none.
         if *filter != "Crypt" && (current.is_some() || cost.raw_read_before) {
+            if current.is_none() {
+                cost.scans.repeat(input.len(), limits)?;
+            }
             cost.scans.cover(input.len());
             check_bytes_covered(cost.scans.covered(), cost.input_bytes, *decoded_bytes)?;
         }
@@ -719,6 +722,7 @@ pub(crate) fn decode_stream_filters_counted(
         match *filter {
             "FlateDecode" | "Fl" => {
                 let mut decoded = decode_flate_counted(input, max_stream, decoded_bytes, |total| {
+                    cost.scans.repeat(input.len(), limits)?;
                     cost.scans.cover(input.len());
                     check_bytes_covered(cost.scans.covered(), cost.input_bytes, total)
                 })

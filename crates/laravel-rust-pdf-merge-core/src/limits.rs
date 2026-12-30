@@ -17,6 +17,8 @@ pub struct ParserLimits {
     /// Maximum bytes produced by decoding every stream of one document, counted over all filter
     /// stages (default: 128 MiB).
     pub max_total_decompressed_bytes: usize,
+    /// Compressed input read again across streams and retries (default: 16 MiB).
+    pub max_repeated_compressed_bytes: usize,
     /// Maximum nesting depth of direct arrays and dictionaries (`PdfParser::$maxNestedObjectLevel`, default: 20).
     pub max_nested_object_level: usize,
     /// Maximum values and keys read inside one indirect object (`PdfParser::$maxNestedObjectsCount`, default: 50_000).
@@ -52,6 +54,7 @@ impl Default for ParserLimits {
         Self {
             max_input_bytes: 64 * 1024 * 1024,
             max_decompressed_stream_bytes: 32 * 1024 * 1024,
+            max_repeated_compressed_bytes: 16 << 20,
             max_total_decompressed_bytes: 128 * 1024 * 1024,
             max_nested_object_level: 20,
             max_nested_objects_count: 50_000,
@@ -93,6 +96,12 @@ impl ParserLimits {
         self
     }
 
+    /// Set the repeated compressed input budget for a document.
+    #[must_use]
+    pub const fn with_max_repeated_compressed_bytes(mut self, bytes: usize) -> Self {
+        self.max_repeated_compressed_bytes = bytes;
+        self
+    }
     /// Sets the maximum nesting depth for direct arrays and dictionaries.
     #[must_use]
     pub const fn with_max_nested_object_level(mut self, level: usize) -> Self {

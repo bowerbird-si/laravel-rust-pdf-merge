@@ -6,7 +6,13 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ## [Unreleased]
 
+### Added
+
+- Configure repeated compressed input with `ParserLimits::with_max_repeated_compressed_bytes` (16 MiB per document by default).
+
 ### Fixed
+
+- Read each hybrid cross-reference stream once and reuse decoded Flate page content.
 
 - Keep stream read counts across clones and count each Flate decoding attempt.
 

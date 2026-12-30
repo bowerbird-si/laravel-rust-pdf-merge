@@ -176,11 +176,19 @@ impl CrossReference {
                 .trailer
                 .get("XRefStm")
                 .and_then(|value| xref_position(value, data.len()).ok().flatten())
-                && read_xref_streams.insert(stm_offset)
+                && let Some(start) = stm_offset
+                    .checked_add(effective_header_offset)
+                    .filter(|&n| n < data.len())
+                && let position = SliceTokenizer::new(data, start, scans).xref_start()
+                && {
+                    scans.cover(position - start);
+                    check_bytes_covered(scans.covered(), data.len(), *decoded_bytes)?;
+                    read_xref_streams.insert(position)
+                }
             {
                 let stm_section = read_xref_section(
                     data,
-                    stm_offset.saturating_add(effective_header_offset),
+                    position,
                     limits,
                     &mut total_entries_seen,
                     scans,

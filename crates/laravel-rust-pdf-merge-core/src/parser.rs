@@ -82,6 +82,8 @@ pub struct PdfParser {
     objects_parsed_count: Cell<usize>,
     /// Bytes produced by decoding streams so far.
     decoded_bytes: Cell<u64>,
+    page_cache: RefCell<HashMap<u32, Vec<u8>>>,
+    cached_bytes: Cell<usize>,
     stream_scans: StreamScanMemo,
     /// Steps taken beyond the first in a reference chain and beyond the free nodes of a page tree walk.
     chain_steps: Cell<u64>,
@@ -117,6 +119,8 @@ impl PdfParser {
             obj_streams_cache: RefCell::new(HashMap::new()),
             objects_parsed_count: Cell::new(0),
             decoded_bytes: Cell::new(0),
+            page_cache: RefCell::default(),
+            cached_bytes: Cell::new(0),
             stream_scans: StreamScanMemo::default(),
             chain_steps: Cell::new(0),
             link_values: Cell::new(0),
@@ -757,6 +761,33 @@ impl PdfParser {
         }
     }
 
+    // Only cache simple Flate page content. Each copy still counts toward decoded bytes.
+    pub(crate) fn page_content(&self, source: &Resolved<'_>, stream: &PdfStream) -> Result<Vec<u8>> {
+        let Resolved::Object(obj) = source else {
+            return self.unfilter_stream(stream);
+        };
+        let id = obj.object_number;
+        if let Some(data) = self.page_cache.borrow().get(&id) {
+            let total = self.decoded_bytes.get().saturating_add(data.len() as u64);
+            self.decoded_bytes.set(total);
+            check_decoded_total(&total, &self.limits)?;
+            return Ok(data.clone());
+        }
+        let before = self.decoded_bytes.get();
+        let data = self.unfilter_stream(stream)?;
+        if matches!(
+            stream.dict.get("Filter").and_then(|v| v.as_name().ok()),
+            Some("FlateDecode" | "Fl")
+        ) && !stream.dict.contains_key("DecodeParms")
+            && self.page_cache.borrow().len() < 4096
+            && data.len() <= (8 << 20) - self.cached_bytes.get()
+            && self.decoded_bytes.get() - before == data.len() as u64
+        {
+            self.cached_bytes.set(self.cached_bytes.get() + data.len());
+            self.page_cache.borrow_mut().insert(id, data.clone());
+        }
+        Ok(data)
+    }
     /// Decodes a [`PdfStream`] by applying the `/Filter` and `/DecodeParms` its dictionary names.
     pub fn unfilter_stream(&self, stream: &PdfStream) -> Result<Vec<u8>> {
         let mut decoded_bytes = self.decoded_bytes.get();

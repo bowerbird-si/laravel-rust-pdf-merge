@@ -533,7 +533,7 @@ impl<'a> Page<'a> {
         let contents = self.parser.resolve_node(contents_raw)?;
         match contents.value() {
             PdfValue::Null => Ok(Vec::new()),
-            PdfValue::Stream(stream) => match self.parser.unfilter_stream(stream) {
+            PdfValue::Stream(stream) => match self.parser.page_content(&contents, stream) {
                 Ok(bytes) => Ok(bytes),
                 Err(PdfError::LimitExceeded(msg)) => Err(PdfError::LimitExceeded(msg)),
                 Err(PdfError::Filter(_) | PdfError::UnsupportedFilter(_)) => Ok(Vec::new()),
@@ -549,7 +549,7 @@ impl<'a> Page<'a> {
                     let PdfValue::Stream(stream) = resolved.value() else {
                         continue;
                     };
-                    match self.parser.unfilter_stream(stream) {
+                    match self.parser.page_content(&resolved, stream) {
                         Ok(bytes) => {
                             total_bytes = total_bytes.saturating_add(bytes.len()).saturating_add(1);
                             if total_bytes > self.parser.limits().max_decompressed_stream_bytes {

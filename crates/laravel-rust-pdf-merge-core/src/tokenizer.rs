@@ -36,6 +36,7 @@ pub(crate) struct StreamScanMemo {
     last: Cell<Option<(usize, Option<usize>)>>,
     /// The count of the document, shared with the memos of its object streams.
     covered: Rc<Cell<u64>>,
+    repeated: Rc<Cell<usize>>,
 }
 
 impl Default for StreamScanMemo {
@@ -43,6 +44,7 @@ impl Default for StreamScanMemo {
         Self {
             last: Cell::new(None),
             covered: Rc::new(Cell::new(0)),
+            repeated: Rc::new(Cell::new(0)),
         }
     }
 }
@@ -69,9 +71,21 @@ impl StreamScanMemo {
         Self {
             last: Cell::new(None),
             covered: Rc::clone(&other.covered),
+            repeated: Rc::clone(&other.repeated),
         }
     }
 
+    pub(crate) fn repeat(&self, n: usize, limits: &ParserLimits) -> Result<()> {
+        let total = self.repeated.get().saturating_add(n);
+        if total > limits.max_repeated_compressed_bytes {
+            return Err(PdfError::LimitExceeded(format!(
+                "repeated compressed bytes exceed {}",
+                limits.max_repeated_compressed_bytes
+            )));
+        }
+        self.repeated.set(total);
+        Ok(())
+    }
     /// Counts the bytes a read or a search covered.
     pub(crate) fn cover(&self, bytes: usize) {
         self.covered.set(self.covered.get().saturating_add(bytes as u64));
@@ -154,6 +168,16 @@ impl<'a> SliceTokenizer<'a> {
         self.data.get(self.pos).copied()
     }
 
+    pub(crate) fn xref_start(&mut self) -> usize {
+        loop {
+            self.skip_whitespace();
+            if self.data.get(self.pos) != Some(&b'%') {
+                return self.pos;
+            }
+            self.pos += 1;
+            self.read_line_max(1024);
+        }
+    }
     pub(crate) fn skip_whitespace(&mut self) {
         while let Some(&b) = self.data.get(self.pos) {
             if is_pdf_whitespace(b) {
@@ -785,4 +809,18 @@ pub(crate) fn rfind_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
         end = at;
     }
     None
+}
+
+#[test]
+fn repeated_compressed_bytes() -> Result<()> {
+    let memo = StreamScanMemo::default();
+    let data = b" %note\n 42 0 obj";
+    assert_eq!(
+        SliceTokenizer::new(data, 0, &memo).xref_start(),
+        SliceTokenizer::new(data, 7, &memo).xref_start()
+    );
+    let limits = ParserLimits::default().with_max_repeated_compressed_bytes(3);
+    memo.repeat(3, &limits)?;
+    assert!(StreamScanMemo::sharing(&memo).repeat(1, &limits).is_err());
+    Ok(())
 }
