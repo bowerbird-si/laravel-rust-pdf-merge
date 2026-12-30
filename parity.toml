@@ -25,12 +25,12 @@ command = "conformance/generate.sh"
 outputs = ["conformance/fixtures"]
 
 [fixtures]
-count = 69
+count = 74
 source = "self"
 
 [parity]
 level = "full"
-verified = 2026-12-26
+verified = 2026-12-30
 
 # ---------------------------------------------------------------------------
 # PDF Parser & Value Types (setasign/fpdi PdfParser)

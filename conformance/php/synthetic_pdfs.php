@@ -494,5 +494,21 @@ function build_all_synthetic_pdfs(): array
         4 => '3 0 R',
     ], 1);
 
+    // Two subsections cover object 3. Swap their order to test both outcomes.
+    $basic = $pdfs['basic_single.pdf'];
+    $free = "3 1\n0000000000 00001 f \n";
+    $pdfs['live_first.pdf'] = str_replace("trailer\n", $free . "trailer\n", $basic);
+    $pdfs['free_first.pdf'] = str_replace("xref\n0 6", "xref\n" . $free . "0 6", $basic);
+
+    foreach (['short_stream', 'wide_box'] as $name) {
+        $box = $name === 'wide_box' ? '-1e308 0 1e308 100' : '0 0 100 100';
+        $pdfs[$name . '.pdf'] = build_standard_pdf([
+            1 => '<< /Type /Catalog /Pages 2 0 R >>',
+            2 => '<< /Type /Pages /Kids [ 3 0 R ] /Count 1 >>',
+            3 => "<< /Type /Page /Parent 2 0 R /MediaBox [ $box ] /Contents 4 0 R >>",
+            4 => $name === 'short_stream' ? "<< /Length 9999 >>\nstream\nq Q\nendstream" : pdf_stream('', 'q Q'),
+        ], 1);
+    }
+
     return $pdfs;
 }

@@ -111,3 +111,7 @@ Every `diverged` row in [`parity.toml`](../parity.toml) is listed below:
 7. **`/DecodeParms` of a content stream that is kept as it is:** a page with one content stream keeps that stream, compressed as it is. FPDI copies its `/Filter` and leaves `/DecodeParms` out, so that a stream with a predictor in it no longer decodes in the document FPDI writes. This crate copies both.
 
 What is the same in PHP, and what is not, is in the [README](../README.md#differences-from-php): encrypted and signed documents, the limits of this port, and the bytes of the document written.
+
+## Link bytes
+
+`ExternalLink::uri` holds the original bytes in a `Vec<u8>`. For display, strip a leading `FE FF` byte order mark and decode the remaining pairs as UTF-16BE with `String::from_utf16`. Otherwise try `std::str::from_utf8`. Keep the original bytes if decoding fails. The writer copies them unchanged, even for a URI outside UTF-8.

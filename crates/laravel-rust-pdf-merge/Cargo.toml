@@ -24,3 +24,7 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 
 [lints]
 workspace = true
+
+# The framework exposes its library as laravel.
+[package.metadata.cargo-machete]
+ignored = ["laravel-rust"]

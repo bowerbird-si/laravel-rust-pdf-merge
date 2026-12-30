@@ -326,6 +326,12 @@ foreach ($parserCases['cases'] as $c) {
             $parser = new PdfParser(StreamReader::createByString($c['bytes_utf8']));
             $parser->getPdfVersion();
             $row['ok'] = true;
+        } elseif ($op === 'import_width') {
+            $doc = new Fpdi('P', 'pt');
+            $doc->setSourceFile(StreamReader::createByString($syntheticPdfs[$c['pdf']]));
+            $size = $doc->getTemplateSize($doc->importPage(1));
+            $row['ok'] = true;
+            $row['output'] = is_infinite($size['width']) ? 'infinite' : 'finite';
         } elseif ($op === 'resolve_page') {
             $parser = new PdfParser(StreamReader::createByString($syntheticPdfs[$c['pdf']]));
             $reader = new PdfReader($parser);

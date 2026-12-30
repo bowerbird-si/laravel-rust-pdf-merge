@@ -9,7 +9,7 @@
         }
     },
     "group": "reader_pages",
-    "count": 14,
+    "count": 15,
     "cases": [
         {
             "id": "page-count-basic",
@@ -465,6 +465,25 @@
             "error_class": "setasign\\Fpdi\\PdfReader\\PdfReaderException",
             "error_code": 0,
             "error_message": "Recursive pages dictionary detected."
+        },
+        {
+            "id": "page-length-past-end",
+            "op": "page_summary",
+            "pdf": "short_stream.pdf",
+            "ok": true,
+            "rotation": 0,
+            "crop_box": [
+                0,
+                0,
+                100,
+                100
+            ],
+            "width_height": [
+                100,
+                100
+            ],
+            "content_stream": "q Q",
+            "has_resources": false
         }
     ]
 }

@@ -474,6 +474,17 @@ fn conformance_parser_and_xref_match_php_fixtures() {
                 let res = parser.pdf_version();
                 assert_eq!(res.is_ok(), expect_ok, "{id}");
             }
+            "import_width" => {
+                assert!(expect_ok);
+                assert_eq!(fix["output"], "infinite");
+                let mut doc = Fpdi::default();
+                doc.set_source_bytes(load_pdf("wide_box.pdf")).expect("source");
+                let tpl = doc.import_page(1).expect("import");
+                assert!(matches!(
+                    doc.get_template_size(&tpl, None, None),
+                    Err(PdfError::InvalidArgument(_))
+                ));
+            }
             "resolve_page" => {
                 let bytes = load_pdf(case["pdf"].as_str().expect("pdf"));
                 let reader = PdfReader::from_bytes(bytes).expect("reader");

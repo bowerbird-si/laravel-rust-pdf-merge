@@ -81,6 +81,12 @@
       "op": "page_summary",
       "pdf": "cyclic_pages.pdf",
       "page": 1
+    },
+    {
+      "id": "page-length-past-end",
+      "op": "page_summary",
+      "pdf": "short_stream.pdf",
+      "page": 1
     }
   ]
 }

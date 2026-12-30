@@ -76,6 +76,28 @@
       "op": "resolve_page",
       "pdf": "cyclic_ref.pdf",
       "page": 1
+    },
+    {
+      "id": "string-octal-digits",
+      "op": "pdf_string_unescape",
+      "input": "\\8\\18\\9\\79"
+    },
+    {
+      "id": "xref-live_first",
+      "op": "resolve_page",
+      "pdf": "live_first.pdf",
+      "page": 1
+    },
+    {
+      "id": "xref-free_first",
+      "op": "resolve_page",
+      "pdf": "free_first.pdf",
+      "page": 1
+    },
+    {
+      "id": "import-overflow-width",
+      "op": "import_width",
+      "pdf": "wide_box.pdf"
     }
   ]
 }

@@ -9,7 +9,7 @@
         }
     },
     "group": "parser_xref",
-    "count": 15,
+    "count": 19,
     "cases": [
         {
             "id": "string-escape-basic",
@@ -122,6 +122,31 @@
             "error_class": "setasign\\Fpdi\\PdfParser\\PdfParserException",
             "error_code": 0,
             "error_message": "Indirect reference recursion detected (3)."
+        },
+        {
+            "id": "string-octal-digits",
+            "op": "pdf_string_unescape",
+            "ok": true,
+            "output_hex": "00010007"
+        },
+        {
+            "id": "xref-live_first",
+            "op": "resolve_page",
+            "ok": true
+        },
+        {
+            "id": "xref-free_first",
+            "op": "resolve_page",
+            "ok": false,
+            "error_class": "setasign\\Fpdi\\PdfParser\\CrossReference\\CrossReferenceException",
+            "error_code": 266,
+            "error_message": "Object (id:3) not found."
+        },
+        {
+            "id": "import-overflow-width",
+            "op": "import_width",
+            "ok": true,
+            "output": "infinite"
         }
     ]
 }
