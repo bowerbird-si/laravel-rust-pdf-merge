@@ -104,7 +104,7 @@ See the [Getting started guide](docs/getting-started.md), [Cookbook](docs/cookbo
 <!-- /kit:compatibility -->
 
 <!-- kit:counts -->
-47 tests · 74 PHP fixtures · 3 fuzz targets (counted by `kit readme`)
+49 tests · 74 PHP fixtures · 3 fuzz targets (counted by `kit readme`)
 <!-- /kit:counts -->
 
 <!-- kit:related -->
