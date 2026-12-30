@@ -862,3 +862,14 @@ fn apply_decode_parms(
     .map(Some)
     .map_err(|error| total_or_error(decoded_bytes, limits, error))
 }
+
+#[test]
+fn flate_fallbacks() {
+    let reads = std::cell::Cell::new(0);
+    let result = decode_flate_counted(&[0, 0, 7], 1024, &mut 0, |_| {
+        reads.set(reads.get() + 1);
+        Ok(())
+    });
+    assert!(result.is_err());
+    assert_eq!(reads.get(), 2);
+}
