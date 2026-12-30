@@ -91,6 +91,13 @@ impl CrossReference {
         usize::try_from(size).map_err(|_| PdfError::CrossReference(format!("invalid /Size value: {size}")))
     }
 
+    /// Active cross-reference numbers in unspecified order. An incremental writer
+    /// can inspect these objects for references before assigning new numbers.
+    /// Corresponds to the entries of FPDI's CrossReference.
+    pub fn object_numbers(&self) -> impl Iterator<Item = u32> + '_ {
+        self.entries.keys().copied()
+    }
+
     /// Returns the number of cross-reference sections loaded (`count($xref->getReaders())` in PHP).
     #[must_use]
     pub const fn section_count(&self) -> usize {
