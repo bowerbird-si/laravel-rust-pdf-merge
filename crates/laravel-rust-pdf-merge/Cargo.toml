@@ -16,7 +16,7 @@ authors.workspace = true
 
 [dependencies]
 laravel-rust.workspace = true
-laravel-rust-pdf-merge-core = { version = "0.1.0", path = "../laravel-rust-pdf-merge-core" }
+laravel-rust-pdf-merge-core = { version = "0.1.1", path = "../laravel-rust-pdf-merge-core" }
 thiserror.workspace = true
 
 [dev-dependencies]

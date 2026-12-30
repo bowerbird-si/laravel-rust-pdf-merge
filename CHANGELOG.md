@@ -6,14 +6,16 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-30
+
 ### Added
 
 - Configure repeated compressed input with `ParserLimits::with_max_repeated_compressed_bytes` (16 MiB per document by default).
+- List the objects of a document's active cross-reference table with `CrossReference::object_numbers`.
 
 ### Fixed
 
 - Read each hybrid cross-reference stream once and reuse decoded Flate page content.
-
 - Keep stream read counts across clones and count each Flate decoding attempt.
 
 ## [0.1.0] - 2026-12-27

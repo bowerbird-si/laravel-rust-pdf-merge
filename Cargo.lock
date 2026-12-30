@@ -1896,7 +1896,7 @@ dependencies = [
 
 [[package]]
 name = "laravel-rust-pdf-merge"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "laravel-rust",
  "laravel-rust-pdf-merge-core",
@@ -1906,7 +1906,7 @@ dependencies = [
 
 [[package]]
 name = "laravel-rust-pdf-merge-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "flate2",
  "serde",
